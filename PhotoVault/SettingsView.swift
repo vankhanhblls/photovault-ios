@@ -105,7 +105,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Phiên bản")
                         Spacer()
-                        Text("8.0.0 Native").foregroundStyle(.secondary)
+                        Text("8.0.1 Native").foregroundStyle(.secondary)
                     }
                 }
             }

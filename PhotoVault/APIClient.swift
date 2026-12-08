@@ -21,6 +21,10 @@ final class APIClient: ObservableObject {
     @Published var dataRevision: Int = 0
 
     var csrfToken: String = ""
+    private var requireManualLogin: Bool {
+        get { UserDefaults.standard.bool(forKey: "pv_require_manual_login") }
+        set { UserDefaults.standard.set(newValue, forKey: "pv_require_manual_login") }
+    }
     let session: URLSession
 
     private init() {
@@ -39,6 +43,23 @@ final class APIClient: ObservableObject {
     func notifyDataChanged() {
         DispatchQueue.main.async {
             self.dataRevision &+= 1
+        }
+    }
+
+    func clearAllCookies() {
+        if let cookies = HTTPCookieStorage.shared.cookies {
+            for cookie in cookies {
+                HTTPCookieStorage.shared.deleteCookie(cookie)
+            }
+        }
+    }
+
+    private func invalidateLocalAuth(markManualRequired: Bool) {
+        KeychainHelper.delete(account: "password")
+        clearAllCookies()
+        csrfToken = ""
+        if markManualRequired {
+            requireManualLogin = true
         }
     }
 
@@ -120,7 +141,7 @@ final class APIClient: ObservableObject {
                 self.activeConnectionLabel = "Mạng nội bộ (IP)"
                 self.needSetup = decoded.need_setup ?? false
                 self.csrfToken = decoded.csrf ?? ""
-                if let user = decoded.user { self.currentUser = user }
+                if !self.requireManualLogin, let user = decoded.user { self.currentUser = user }
             }
             await syncURLsFromServer(decoded)
             return (true, "Đã kết nối qua mạng nội bộ (IP)")
@@ -133,7 +154,7 @@ final class APIClient: ObservableObject {
                 self.activeConnectionLabel = "Tên miền từ xa"
                 self.needSetup = decoded.need_setup ?? false
                 self.csrfToken = decoded.csrf ?? ""
-                if let user = decoded.user { self.currentUser = user }
+                if !self.requireManualLogin, let user = decoded.user { self.currentUser = user }
             }
             await syncURLsFromServer(decoded)
             return (true, "Đã kết nối qua tên miền từ xa")
@@ -166,6 +187,15 @@ final class APIClient: ObservableObject {
 
     func checkSession() async {
         _ = await resolveBestServerURL()
+        if requireManualLogin {
+            clearAllCookies()
+            KeychainHelper.delete(account: "password")
+            await MainActor.run {
+                self.currentUser = nil
+                self.isCheckingAuth = false
+            }
+            return
+        }
         guard !serverURL.isEmpty, let url = URL(string: serverURL + "/api/me") else {
             await MainActor.run {
                 self.currentUser = nil
@@ -222,7 +252,7 @@ final class APIClient: ObservableObject {
                 self.serverURL = normalized
                 self.needSetup = decoded.need_setup ?? false
                 self.csrfToken = decoded.csrf ?? ""
-                if let user = decoded.user { self.currentUser = user }
+                if !self.requireManualLogin, let user = decoded.user { self.currentUser = user }
             }
             return (true, "Kết nối thành công", decoded.need_setup ?? false)
         } catch {
@@ -246,12 +276,15 @@ final class APIClient: ObservableObject {
             }
             let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
             if http.statusCode == 200, (obj["ok"] as? Bool) == true {
+                self.requireManualLogin = false
                 self.csrfToken = (obj["csrf"] as? String) ?? ""
                 KeychainHelper.save(name, account: "username")
                 KeychainHelper.save(password, account: "password")
                 await fetchMeOnly()
                 return (true, "Đăng nhập thành công")
             }
+            invalidateLocalAuth(markManualRequired: true)
+            await MainActor.run { self.currentUser = nil }
             return (false, (obj["error"] as? String) ?? "Sai tên đăng nhập hoặc mật khẩu")
         } catch {
             return (false, error.localizedDescription)
@@ -277,8 +310,7 @@ final class APIClient: ObservableObject {
 
     func logout() async {
         _ = await postJSON("/api/logout", body: [:])
-        KeychainHelper.delete(account: "password")
-        csrfToken = ""
+        invalidateLocalAuth(markManualRequired: true)
         ImageCache.shared.clear()
         await MainActor.run { self.currentUser = nil }
     }
