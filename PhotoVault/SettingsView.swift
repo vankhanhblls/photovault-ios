@@ -1,70 +1,46 @@
 import SwiftUI
 
 struct SettingsView: View {
-    @AppStorage("pv_server_url") private var savedURL: String = ""
+    @ObservedObject var api = APIClient.shared
     @ObservedObject var notif = NotificationManager.shared
-    @ObservedObject var backup = BackupManager.shared
-
-    @State private var inputURL: String = ""
-    @State private var username: String = ""
-    @State private var password: String = ""
-    @State private var checkingServer = false
-    @State private var serverMsg: String?
-    @State private var loggingIn = false
-    @State private var loginMsg: String?
-    let onServerChanged: () -> Void
+    @State private var showChangePw = false
+    @State private var oldPw = ""
+    @State private var newPw = ""
+    @State private var pwMsg: String?
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Máy chủ PhotoVault") {
-                    TextField("http://192.168.1.100:5006", text: $inputURL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-
-                    Button {
-                        saveServer()
-                    } label: {
+                if let user = api.currentUser {
+                    Section("Tài khoản") {
                         HStack {
-                            if checkingServer { ProgressView() }
-                            Text(checkingServer ? "Đang kiểm tra..." : "Lưu & kiểm tra kết nối")
+                            Text("Người dùng")
+                            Spacer()
+                            Text("\(user.name) (\(user.role))").foregroundStyle(.secondary)
                         }
-                    }
-                    .disabled(checkingServer || inputURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                    if let serverMsg {
-                        Text(serverMsg)
-                            .font(.footnote)
-                            .foregroundStyle(serverMsg.contains("thành công") ? .green : .red)
+                        HStack {
+                            Text("Máy chủ")
+                            Spacer()
+                            Text(api.serverURL).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Button("Đổi mật khẩu") {
+                            oldPw = ""
+                            newPw = ""
+                            pwMsg = nil
+                            showChangePw = true
+                        }
+                        Button("Đăng xuất", role: .destructive) {
+                            Task { await api.logout() }
+                        }
                     }
                 }
 
-                Section {
-                    TextField("Tên đăng nhập PhotoVault", text: $username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("Mật khẩu", text: $password)
-
-                    Button {
-                        loginBackgroundAccount()
-                    } label: {
-                        HStack {
-                            if loggingIn { ProgressView() }
-                            Text(loggingIn ? "Đang xác thực..." : "Lưu tài khoản sao lưu nền")
+                if api.currentUser?.has("users") == true {
+                    Section("Quản trị") {
+                        NavigationLink("Quản lý người dùng") {
+                            UsersManagementView()
                         }
                     }
-                    .disabled(loggingIn || savedURL.isEmpty || username.isEmpty || password.isEmpty)
-
-                    if let loginMsg {
-                        Text(loginMsg)
-                            .font(.footnote)
-                            .foregroundStyle(loginMsg.contains("thành công") ? .green : .red)
-                    }
-                } header: {
-                    Text("Tài khoản sao lưu tự động")
-                } footer: {
-                    Text("Thông tin đăng nhập được mã hóa trong Apple Keychain để ứng dụng có thể tự động sao lưu ảnh chạy nền.")
                 }
 
                 Section("Thông báo & Quyền") {
@@ -75,15 +51,12 @@ struct SettingsView: View {
                             .foregroundStyle(notif.isAuthorized ? .green : .orange)
                     }
                     if !notif.isAuthorized {
-                        Button("Cấp quyền thông báo") {
-                            notif.requestPermission()
-                        }
+                        Button("Cấp quyền thông báo") { notif.requestPermission() }
                     } else {
                         Button("Gửi thông báo thử nghiệm") {
                             notif.send(title: "PhotoVault", body: "Thông báo hoạt động bình thường!")
                         }
                     }
-
                     Button("Mở Cài đặt hệ thống iOS") {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
                             UIApplication.shared.open(url)
@@ -91,70 +64,122 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Thông tin ứng dụng") {
+                Section("Ứng dụng") {
                     HStack {
                         Text("Phiên bản")
                         Spacer()
-                        Text("2.0.0")
-                            .foregroundStyle(.secondary)
+                        Text("3.0.0 Native").foregroundStyle(.secondary)
                     }
                 }
             }
             .navigationTitle("Cài đặt")
-            .onAppear {
-                if inputURL.isEmpty {
-                    inputURL = savedURL.isEmpty ? "http://192.168.1.100:5006" : savedURL
+            .onAppear { notif.refreshStatus() }
+            .sheet(isPresented: $showChangePw) {
+                NavigationStack {
+                    Form {
+                        SecureField("Mật khẩu cũ", text: $oldPw)
+                        SecureField("Mật khẩu mới (≥ 6 ký tự)", text: $newPw)
+                        if let pwMsg {
+                            Text(pwMsg).font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Button("Lưu mật khẩu") {
+                            Task {
+                                let (ok, err) = await api.changePassword(old: oldPw, new: newPw)
+                                await MainActor.run {
+                                    if ok {
+                                        KeychainHelper.save(newPw, account: "password")
+                                        showChangePw = false
+                                    } else {
+                                        pwMsg = err ?? "Đổi mật khẩu thất bại"
+                                    }
+                                }
+                            }
+                        }
+                        .disabled(oldPw.isEmpty || newPw.count < 6)
+                    }
+                    .navigationTitle("Đổi mật khẩu")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Đóng") { showChangePw = false }
+                        }
+                    }
                 }
-                if username.isEmpty {
-                    username = KeychainHelper.load(account: "username") ?? ""
-                }
-                notif.refreshStatus()
             }
         }
     }
+}
 
-    private func saveServer() {
-        serverMsg = nil
-        var raw = inputURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !raw.lowercased().hasPrefix("http://") && !raw.lowercased().hasPrefix("https://") {
-            raw = "http://" + raw
-        }
-        while raw.hasSuffix("/") { raw.removeLast() }
-        guard let baseURL = URL(string: raw),
-              let apiURL = URL(string: raw + "/api/me") else {
-            serverMsg = "Địa chỉ URL không hợp lệ."
-            return
-        }
-        checkingServer = true
-        var req = URLRequest(url: apiURL)
-        req.timeoutInterval = 8
-        URLSession.shared.dataTask(with: req) { _, response, error in
-            DispatchQueue.main.async {
-                checkingServer = false
-                if let error {
-                    serverMsg = "Không kết nối được: \(error.localizedDescription)"
-                    return
-                }
-                if let http = response as? HTTPURLResponse, (200...499).contains(http.statusCode) {
-                    savedURL = baseURL.absoluteString
-                    serverMsg = "Kết nối máy chủ thành công!"
-                    onServerChanged()
-                } else {
-                    serverMsg = "Máy chủ không phản hồi đúng định dạng PhotoVault."
+struct UsersManagementView: View {
+    @State private var users: [UserAccount] = []
+    @State private var showAdd = false
+    @State private var newName = ""
+    @State private var newPass = ""
+    @State private var newRole = "viewer"
+
+    var body: some View {
+        List {
+            ForEach(users) { user in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(user.name).font(.headline)
+                        Text(user.role).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if user.name != APIClient.shared.currentUser?.name {
+                        Button(role: .destructive) {
+                            Task {
+                                _ = await APIClient.shared.deleteUser(name: user.name)
+                                users = await APIClient.shared.fetchUsers()
+                            }
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                    }
                 }
             }
-        }.resume()
-    }
-
-    private func loginBackgroundAccount() {
-        loginMsg = nil
-        loggingIn = true
-        Task {
-            let (ok, msg) = await backup.testLogin(baseURL: savedURL, username: username.trimmingCharacters(in: .whitespaces), password: password)
-            await MainActor.run {
-                loggingIn = false
-                loginMsg = ok ? "Đã lưu tài khoản thành công!" : msg
+        }
+        .navigationTitle("Người dùng")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    newName = ""
+                    newPass = ""
+                    newRole = "viewer"
+                    showAdd = true
+                } label: {
+                    Image(systemName: "person.badge.plus")
+                }
             }
         }
+        .sheet(isPresented: $showAdd) {
+            NavigationStack {
+                Form {
+                    TextField("Tên đăng nhập", text: $newName)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("Mật khẩu (≥ 6 ký tự)", text: $newPass)
+                    Picker("Vai trò", selection: $newRole) {
+                        Text("viewer").tag("viewer")
+                        Text("editor").tag("editor")
+                        Text("admin").tag("admin")
+                    }
+                    Button("Thêm người dùng") {
+                        Task {
+                            _ = await APIClient.shared.saveUser(name: newName, role: newRole, password: newPass)
+                            users = await APIClient.shared.fetchUsers()
+                            showAdd = false
+                        }
+                    }
+                    .disabled(newName.isEmpty || newPass.count < 6)
+                }
+                .navigationTitle("Thêm người dùng")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Đóng") { showAdd = false }
+                    }
+                }
+            }
+        }
+        .task { users = await APIClient.shared.fetchUsers() }
     }
 }

@@ -21,7 +21,6 @@ struct BackupLogItem: Identifiable, Codable {
 final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
     static let shared = BackupManager()
     static let bgTaskId = "com.photovault.ios.backup"
-    static let userAgent = "PhotoVault-iOS/2.0"
 
     @Published var isRunning: Bool = false
     @Published var statusText: String = "Sẵn sàng sao lưu"
@@ -64,8 +63,6 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.photovault.ios.network")
     private var cancelRequested = false
-    private var session: URLSession!
-    private var csrfToken: String = ""
     private var backedUpIDs: Set<String> = []
     private let idsFileURL: URL
 
@@ -80,15 +77,6 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
             self.lastBackupDate = Date(timeIntervalSince1970: ts)
         }
         super.init()
-
-        let cfg = URLSessionConfiguration.default
-        cfg.httpCookieStorage = HTTPCookieStorage.shared
-        cfg.httpShouldSetCookies = true
-        cfg.httpAdditionalHeaders = ["User-Agent": Self.userAgent]
-        cfg.timeoutIntervalForRequest = 120
-        cfg.timeoutIntervalForResource = 1800
-        self.session = URLSession(configuration: cfg)
-
         loadBackedUpIDs()
         startNetworkMonitor()
         PHPhotoLibrary.shared().register(self)
@@ -121,9 +109,7 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
 
     private func handleBackgroundTask(_ task: BGProcessingTask) {
         scheduleBackgroundTask()
-        task.expirationHandler = {
-            self.stopBackup()
-        }
+        task.expirationHandler = { self.stopBackup() }
         Task {
             await self.runBackup(isBackground: true)
             task.setTaskCompleted(success: true)
@@ -164,8 +150,7 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
             backedUpTotalCount = backedUpIDs.count
             return
         }
-        let assets = fetchAllAssets()
-        totalLibraryCount = assets.count
+        totalLibraryCount = fetchAllAssets().count
         backedUpTotalCount = backedUpIDs.count
     }
 
@@ -179,9 +164,7 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
 
     func stopBackup() {
         cancelRequested = true
-        DispatchQueue.main.async {
-            self.statusText = "Đang dừng..."
-        }
+        DispatchQueue.main.async { self.statusText = "Đang dừng..." }
     }
 
     func triggerAutoBackupIfNeeded() {
@@ -189,16 +172,12 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
         if wifiOnly && !isWiFiConnected { return }
         let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         guard status == .authorized || status == .limited else { return }
-        Task {
-            await runBackup(isBackground: false)
-        }
+        Task { await runBackup(isBackground: false) }
     }
 
     func startManualBackup() {
         guard !isRunning else { return }
-        Task {
-            await runBackup(isBackground: false)
-        }
+        Task { await runBackup(isBackground: false) }
     }
 
     private func loadBackedUpIDs() {
@@ -228,89 +207,15 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
         let result = PHAsset.fetchAssets(with: opts)
         var arr: [PHAsset] = []
         arr.reserveCapacity(result.count)
-        result.enumerateObjects { asset, _, _ in
-            arr.append(asset)
-        }
+        result.enumerateObjects { asset, _, _ in arr.append(asset) }
         return arr
-    }
-
-    private func serverBaseURL() -> String? {
-        let raw = (UserDefaults.standard.string(forKey: "pv_server_url") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? nil : raw
-    }
-
-    private func ensureAuthenticated(baseURL: String) async -> (Bool, String?) {
-        guard let meURL = URL(string: baseURL + "/api/me") else {
-            return (false, "URL máy chủ không hợp lệ")
-        }
-        if let (data, resp) = try? await session.data(from: meURL),
-           let http = resp as? HTTPURLResponse, http.statusCode == 200,
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           obj["user"] != nil, !(obj["user"] is NSNull) {
-            self.csrfToken = (obj["csrf"] as? String) ?? ""
-            return (true, nil)
-        }
-
-        guard let username = KeychainHelper.load(account: "username"),
-              let password = KeychainHelper.load(account: "password"),
-              !username.isEmpty, !password.isEmpty else {
-            return (false, "Chưa đăng nhập tài khoản sao lưu trong tab Cài đặt")
-        }
-
-        guard let loginURL = URL(string: baseURL + "/api/login") else {
-            return (false, "URL đăng nhập không hợp lệ")
-        }
-        var req = URLRequest(url: loginURL)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["name": username, "password": password])
-
-        do {
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse else {
-                return (false, "Không nhận được phản hồi từ máy chủ")
-            }
-            let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-            if http.statusCode == 200, (obj["ok"] as? Bool) == true {
-                self.csrfToken = (obj["csrf"] as? String) ?? ""
-                return (true, nil)
-            }
-            return (false, (obj["error"] as? String) ?? "Sai tên đăng nhập hoặc mật khẩu")
-        } catch {
-            return (false, "Lỗi kết nối: \(error.localizedDescription)")
-        }
-    }
-
-    func testLogin(baseURL: String, username: String, password: String) async -> (Bool, String) {
-        KeychainHelper.save(username, account: "username")
-        KeychainHelper.save(password, account: "password")
-        guard let loginURL = URL(string: baseURL + "/api/login") else {
-            return (false, "URL không hợp lệ")
-        }
-        var req = URLRequest(url: loginURL)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["name": username, "password": password])
-        do {
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse else {
-                return (false, "Không kết nối được máy chủ")
-            }
-            let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-            if http.statusCode == 200, (obj["ok"] as? Bool) == true {
-                self.csrfToken = (obj["csrf"] as? String) ?? ""
-                return (true, "Đăng nhập thành công")
-            }
-            return (false, (obj["error"] as? String) ?? "Đăng nhập thất bại")
-        } catch {
-            return (false, error.localizedDescription)
-        }
     }
 
     func runBackup(isBackground: Bool) async {
         if isRunning { return }
-        guard let baseURL = serverBaseURL() else {
-            await MainActor.run { self.statusText = "Chưa cấu hình địa chỉ máy chủ" }
+        let api = APIClient.shared
+        guard !api.serverURL.isEmpty else {
+            await MainActor.run { self.statusText = "Chưa cấu hình máy chủ" }
             return
         }
         if wifiOnly && !isWiFiConnected {
@@ -326,7 +231,7 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
         cancelRequested = false
         await MainActor.run {
             self.isRunning = true
-            self.statusText = "Đang xác thực máy chủ..."
+            self.statusText = "Đang kiểm tra phiên đăng nhập..."
             self.processedCount = 0
             self.uploadedCount = 0
             self.duplicateCount = 0
@@ -335,16 +240,16 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
             self.currentFile = ""
         }
 
-        let (authed, authErr) = await ensureAuthenticated(baseURL: baseURL)
-        if !authed {
+        await api.checkSession()
+        if api.currentUser == nil {
             await MainActor.run {
                 self.isRunning = false
-                self.statusText = authErr ?? "Cần đăng nhập lại"
+                self.statusText = "Cần đăng nhập lại để sao lưu"
             }
             if isBackground {
                 NotificationManager.shared.send(
                     title: "PhotoVault cần đăng nhập",
-                    body: authErr ?? "Vui lòng mở ứng dụng và đăng nhập lại để tiếp tục sao lưu."
+                    body: "Vui lòng mở ứng dụng và đăng nhập lại để tiếp tục sao lưu."
                 )
             }
             return
@@ -372,9 +277,7 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
         var bgTaskID: UIBackgroundTaskIdentifier = .invalid
         if !isBackground {
             bgTaskID = await MainActor.run {
-                UIApplication.shared.beginBackgroundTask(withName: "PhotoVaultBackup") {
-                    self.stopBackup()
-                }
+                UIApplication.shared.beginBackgroundTask(withName: "PhotoVaultBackup") { self.stopBackup() }
             }
         }
 
@@ -385,8 +288,7 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
                 break
             }
 
-            let fileInfo = await exportAsset(asset)
-            guard let (tempURL, filename, mtimeMs) = fileInfo else {
+            guard let (tempURL, filename, mtimeMs) = await exportAsset(asset) else {
                 await MainActor.run {
                     self.errorCount += 1
                     self.processedCount = index + 1
@@ -401,7 +303,7 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
                 self.statusText = "Đang sao lưu \(index + 1)/\(pending.count): \(filename)"
             }
 
-            let result = await uploadFile(baseURL: baseURL, fileURL: tempURL, filename: filename, mtimeMs: mtimeMs)
+            let result = await api.uploadFile(fileURL: tempURL, filename: filename, mtimeMs: mtimeMs)
             try? FileManager.default.removeItem(at: tempURL)
 
             if result == "ok" || result == "dup" || result == "skip" {
@@ -436,16 +338,14 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
             self.isRunning = false
             self.currentFile = ""
             if stopped {
-                self.statusText = "Đã dừng sao lưu (Tải lên: \(up), Trùng: \(dup))"
+                self.statusText = "Đã dừng (Tải lên: \(up), Trùng: \(dup))"
             } else {
                 self.statusText = "Hoàn tất (Mới: \(up), Trùng bỏ qua: \(dup), Lỗi: \(err))"
             }
         }
 
         if bgTaskID != .invalid {
-            await MainActor.run {
-                UIApplication.shared.endBackgroundTask(bgTaskID)
-            }
+            await MainActor.run { UIApplication.shared.endBackgroundTask(bgTaskID) }
         }
 
         if up > 0 || err > 0 {
@@ -458,19 +358,13 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
 
     private func appendLog(filename: String, status: String) {
         recentLogs.insert(BackupLogItem(filename: filename, status: status), at: 0)
-        if recentLogs.count > 50 {
-            recentLogs.removeLast(recentLogs.count - 50)
-        }
+        if recentLogs.count > 50 { recentLogs.removeLast(recentLogs.count - 50) }
     }
 
     private func exportAsset(_ asset: PHAsset) async -> (URL, String, Int64)? {
         let resources = PHAssetResource.assetResources(for: asset)
-        let preferredTypes: [PHAssetResourceType] = asset.mediaType == .video
-            ? [.video, .fullSizeVideo]
-            : [.photo, .fullSizePhoto]
-        guard let resource = resources.first(where: { preferredTypes.contains($0.type) }) ?? resources.first else {
-            return nil
-        }
+        let preferredTypes: [PHAssetResourceType] = asset.mediaType == .video ? [.video, .fullSizeVideo] : [.photo, .fullSizePhoto]
+        guard let resource = resources.first(where: { preferredTypes.contains($0.type) }) ?? resources.first else { return nil }
 
         let filename = resource.originalFilename
         let ext = (filename as NSString).pathExtension
@@ -480,7 +374,6 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
 
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
-
         let mtimeMs = Int64((asset.creationDate ?? Date()).timeIntervalSince1970 * 1000)
 
         return await withCheckedContinuation { continuation in
@@ -492,72 +385,6 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
                     continuation.resume(returning: (tempURL, filename, mtimeMs))
                 }
             }
-        }
-    }
-
-    private func uploadFile(baseURL: String, fileURL: URL, filename: String, mtimeMs: Int64) async -> String {
-        guard let url = URL(string: baseURL + "/api/upload") else { return "err" }
-        let boundary = "Boundary-" + UUID().uuidString
-        let bodyFile = FileManager.default.temporaryDirectory.appendingPathComponent("up_" + UUID().uuidString + ".body")
-
-        do {
-            FileManager.default.createFile(atPath: bodyFile.path, contents: nil)
-            let out = try FileHandle(forWritingTo: bodyFile)
-            defer {
-                try? out.close()
-                try? FileManager.default.removeItem(at: bodyFile)
-            }
-
-            func writeStr(_ s: String) {
-                if let d = s.data(using: .utf8) {
-                    out.write(d)
-                }
-            }
-
-            writeStr("--\(boundary)\r\n")
-            writeStr("Content-Disposition: form-data; name=\"mtime\"\r\n\r\n")
-            writeStr("\(mtimeMs)\r\n")
-
-            if !csrfToken.isEmpty {
-                writeStr("--\(boundary)\r\n")
-                writeStr("Content-Disposition: form-data; name=\"csrf_token\"\r\n\r\n")
-                writeStr("\(csrfToken)\r\n")
-            }
-
-            writeStr("--\(boundary)\r\n")
-            writeStr("Content-Disposition: form-data; name=\"files\"; filename=\"\(filename)\"\r\n")
-            writeStr("Content-Type: application/octet-stream\r\n\r\n")
-
-            let input = try FileHandle(forReadingFrom: fileURL)
-            defer { try? input.close() }
-            while true {
-                let chunk = input.readData(ofLength: 1024 * 1024)
-                if chunk.isEmpty { break }
-                out.write(chunk)
-            }
-
-            writeStr("\r\n--\(boundary)--\r\n")
-            try out.synchronize()
-
-            var req = URLRequest(url: url)
-            req.httpMethod = "POST"
-            req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-            if !csrfToken.isEmpty {
-                req.setValue(csrfToken, forHTTPHeaderField: "X-CSRF-Token")
-            }
-
-            let (data, resp) = try await session.upload(for: req, fromFile: bodyFile)
-            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                return "err"
-            }
-            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let arr = obj["res"] as? [String],
-               let first = arr.first {
-                return first
-            }
-            return "ok"
-        } catch {
-            return "err"
         }
     }
 }

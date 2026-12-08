@@ -1,0 +1,498 @@
+import Foundation
+import SwiftUI
+
+final class APIClient: ObservableObject {
+    static let shared = APIClient()
+    static let userAgent = "PhotoVault-iOS/3.0"
+
+    @Published var serverURL: String {
+        didSet { UserDefaults.standard.set(serverURL, forKey: "pv_server_url") }
+    }
+    @Published var currentUser: UserInfo?
+    @Published var needSetup: Bool = false
+    @Published var isCheckingAuth: Bool = true
+
+    var csrfToken: String = ""
+    let session: URLSession
+
+    private init() {
+        self.serverURL = UserDefaults.standard.string(forKey: "pv_server_url") ?? ""
+        let cfg = URLSessionConfiguration.default
+        cfg.httpCookieStorage = HTTPCookieStorage.shared
+        cfg.httpShouldSetCookies = true
+        cfg.httpAdditionalHeaders = ["User-Agent": Self.userAgent]
+        cfg.timeoutIntervalForRequest = 60
+        cfg.timeoutIntervalForResource = 1800
+        self.session = URLSession(configuration: cfg)
+    }
+
+    func normalizeURL(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") {
+            s = "http://" + s
+        }
+        while s.hasSuffix("/") { s.removeLast() }
+        return s
+    }
+
+    func thumbURL(id: Int) -> URL? {
+        URL(string: "\(serverURL)/thumb/\(id)")
+    }
+
+    func fileURL(id: Int, download: Bool = false) -> URL? {
+        URL(string: "\(serverURL)/file/\(id)\(download ? "?dl=1" : "")")
+    }
+
+    func authHeaders(for url: URL) -> [String: String] {
+        var headers = ["User-Agent": Self.userAgent]
+        if let cookies = HTTPCookieStorage.shared.cookies(for: url) {
+            let cookieHeader = HTTPCookie.requestHeaderFields(with: cookies)
+            for (k, v) in cookieHeader {
+                headers[k] = v
+            }
+        }
+        return headers
+    }
+
+    func checkSession() async {
+        guard !serverURL.isEmpty, let url = URL(string: serverURL + "/api/me") else {
+            await MainActor.run {
+                self.currentUser = nil
+                self.isCheckingAuth = false
+            }
+            return
+        }
+        do {
+            let (data, resp) = try await session.data(from: url)
+            if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
+                let decoded = try JSONDecoder().decode(MeResponse.self, from: data)
+                self.csrfToken = decoded.csrf ?? ""
+                if let user = decoded.user {
+                    await MainActor.run {
+                        self.currentUser = user
+                        self.needSetup = false
+                        self.isCheckingAuth = false
+                    }
+                    return
+                }
+                if let savedUser = KeychainHelper.load(account: "username"),
+                   let savedPass = KeychainHelper.load(account: "password"),
+                   !savedUser.isEmpty, !savedPass.isEmpty, decoded.need_setup != true {
+                    let (ok, _) = await login(name: savedUser, password: savedPass, isSetup: false)
+                    if ok { return }
+                }
+                await MainActor.run {
+                    self.currentUser = nil
+                    self.needSetup = decoded.need_setup ?? false
+                    self.isCheckingAuth = false
+                }
+                return
+            }
+        } catch {}
+        await MainActor.run {
+            self.isCheckingAuth = false
+        }
+    }
+
+    func testServer(_ rawURL: String) async -> (Bool, String, Bool) {
+        let normalized = normalizeURL(rawURL)
+        guard let url = URL(string: normalized + "/api/me") else {
+            return (false, "Địa chỉ URL không hợp lệ", false)
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                  let decoded = try? JSONDecoder().decode(MeResponse.self, from: data) else {
+                return (false, "Máy chủ không phản hồi đúng PhotoVault", false)
+            }
+            await MainActor.run {
+                self.serverURL = normalized
+                self.needSetup = decoded.need_setup ?? false
+                self.csrfToken = decoded.csrf ?? ""
+                if let user = decoded.user {
+                    self.currentUser = user
+                }
+            }
+            return (true, "Kết nối thành công", decoded.need_setup ?? false)
+        } catch {
+            return (false, "Không kết nối được: \(error.localizedDescription)", false)
+        }
+    }
+
+    func login(name: String, password: String, isSetup: Bool) async -> (Bool, String) {
+        let path = isSetup ? "/api/setup" : "/api/login"
+        guard let url = URL(string: serverURL + path) else {
+            return (false, "Chưa cấu hình máy chủ")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["name": name, "password": password])
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                return (false, "Không nhận được phản hồi")
+            }
+            let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            if http.statusCode == 200, (obj["ok"] as? Bool) == true {
+                self.csrfToken = (obj["csrf"] as? String) ?? ""
+                KeychainHelper.save(name, account: "username")
+                KeychainHelper.save(password, account: "password")
+                await fetchMeOnly()
+                return (true, "Đăng nhập thành công")
+            }
+            return (false, (obj["error"] as? String) ?? "Sai tên đăng nhập hoặc mật khẩu")
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
+    private func fetchMeOnly() async {
+        guard let url = URL(string: serverURL + "/api/me") else { return }
+        if let (data, _) = try? await session.data(from: url),
+           let decoded = try? JSONDecoder().decode(MeResponse.self, from: data) {
+            self.csrfToken = decoded.csrf ?? self.csrfToken
+            await MainActor.run {
+                self.currentUser = decoded.user
+                self.needSetup = decoded.need_setup ?? false
+                self.isCheckingAuth = false
+            }
+        }
+    }
+
+    func logout() async {
+        _ = await postJSON("/api/logout", body: [:])
+        KeychainHelper.delete(account: "password")
+        csrfToken = ""
+        await MainActor.run {
+            self.currentUser = nil
+        }
+    }
+
+    func requestData(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> (Data, HTTPURLResponse) {
+        guard let url = URL(string: serverURL + path) else {
+            throw URLError(.badURL)
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        if !csrfToken.isEmpty && method != "GET" {
+            req.setValue(csrfToken, forHTTPHeaderField: "X-CSRF-Token")
+        }
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        if http.statusCode == 401 {
+            await MainActor.run { self.currentUser = nil }
+        }
+        return (data, http)
+    }
+
+    func postJSON(_ path: String, body: [String: Any], method: String = "POST") async -> (Bool, String?) {
+        do {
+            let (data, http) = try await requestData(path, method: method, body: body)
+            let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            if (200...299).contains(http.statusCode) {
+                return (true, obj["error"] as? String)
+            }
+            return (false, (obj["error"] as? String) ?? "Lỗi máy chủ (\(http.statusCode))")
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
+    func fetchMedia(
+        view: String = "all",
+        albumId: Int? = nil,
+        offset: Int = 0,
+        limit: Int = 80,
+        kind: String = "",
+        cloud: String = "",
+        year: String = "",
+        month: String = "",
+        sort: String = "new",
+        query: String = "",
+        includeMeta: Bool = false
+    ) async -> MediaPageResult? {
+        var comps = URLComponents(string: serverURL + "/api/media")
+        var qItems = [
+            URLQueryItem(name: "paged", value: "1"),
+            URLQueryItem(name: "offset", value: String(offset)),
+            URLQueryItem(name: "limit", value: String(limit)),
+            URLQueryItem(name: "view", value: view),
+            URLQueryItem(name: "sort", value: sort)
+        ]
+        if let albumId { qItems.append(URLQueryItem(name: "album", value: String(albumId))) }
+        if !kind.isEmpty { qItems.append(URLQueryItem(name: "kind", value: kind)) }
+        if !cloud.isEmpty { qItems.append(URLQueryItem(name: "cloud", value: cloud)) }
+        if !year.isEmpty { qItems.append(URLQueryItem(name: "year", value: year)) }
+        if !month.isEmpty { qItems.append(URLQueryItem(name: "month", value: month)) }
+        if !query.isEmpty { qItems.append(URLQueryItem(name: "q", value: query)) }
+        if includeMeta { qItems.append(URLQueryItem(name: "include_meta", value: "1")) }
+        comps?.queryItems = qItems
+        guard let url = comps?.url else { return nil }
+        do {
+            let (data, resp) = try await session.data(from: url)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                  let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            let rawItems = (obj["items"] as? [[Any]]) ?? []
+            let items = rawItems.compactMap { MediaItem.fromRow($0) }
+            let total = (obj["total"] as? NSNumber)?.intValue ?? items.count
+            let hasMore = (obj["has_more"] as? Bool) ?? false
+            let years = (obj["years"] as? [NSNumber])?.map { $0.intValue } ?? []
+            return MediaPageResult(items: items, total: total, hasMore: hasMore, years: years)
+        } catch {
+            return nil
+        }
+    }
+
+    func fetchStats() async -> StatsInfo? {
+        guard let (data, http) = try? await requestData("/api/stats"), http.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(StatsInfo.self, from: data)
+    }
+
+    func fetchInfo(id: Int) async -> [String: String] {
+        guard let (data, http) = try? await requestData("/api/info/\(id)"), http.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        var out: [String: String] = [:]
+        for (k, v) in obj {
+            out[k] = "\(v)"
+        }
+        return out
+    }
+
+    func updateMeta(id: Int, name: String, note: String) async -> (Bool, String?) {
+        await postJSON("/api/media/\(id)/meta", body: ["name": name, "note": note])
+    }
+
+    func mediaAction(ids: [Int], op: String) async -> (Bool, String?) {
+        await postJSON("/api/action", body: ["ids": ids, "op": op])
+    }
+
+    func fetchAlbums() async -> [AlbumItem] {
+        guard let (data, http) = try? await requestData("/api/albums"), http.statusCode == 200,
+              let arr = try? JSONDecoder().decode([AlbumItem].self, from: data) else { return [] }
+        return arr
+    }
+
+    func createAlbum(name: String) async -> (Bool, String?) {
+        await postJSON("/api/albums", body: ["name": name])
+    }
+
+    func renameAlbum(id: Int, name: String) async -> (Bool, String?) {
+        await postJSON("/api/albums/\(id)", body: ["name": name], method: "PATCH")
+    }
+
+    func deleteAlbum(id: Int) async -> (Bool, String?) {
+        do {
+            let (_, http) = try await requestData("/api/albums/\(id)", method: "DELETE")
+            return ((200...299).contains(http.statusCode), nil)
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
+    func updateAlbumMedia(albumId: Int, ids: [Int], op: String) async -> (Bool, String?) {
+        await postJSON("/api/albums/\(albumId)", body: ["ids": ids, "op": op])
+    }
+
+    func fetchDuplicates(mode: String) async -> DuplicateResult? {
+        guard let (data, http) = try? await requestData("/api/duplicates?mode=\(mode)"), http.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let rawGroups = (obj["groups"] as? [[String: Any]]) ?? []
+        let groups: [DuplicateGroup] = rawGroups.compactMap { g in
+            let key = (g["key"] as? String) ?? UUID().uuidString
+            let label = (g["label"] as? String) ?? ""
+            let count = (g["count"] as? NSNumber)?.intValue ?? 0
+            let rawItems = (g["items"] as? [[Any]]) ?? []
+            let items = rawItems.compactMap { MediaItem.fromRow($0) }
+            return DuplicateGroup(id: key, label: label, count: count, items: items)
+        }
+        return DuplicateResult(
+            mode: mode,
+            totalGroups: (obj["total_groups"] as? NSNumber)?.intValue ?? groups.count,
+            totalItems: (obj["total_items"] as? NSNumber)?.intValue ?? 0,
+            groups: groups
+        )
+    }
+
+    func fetchShares() async -> [ShareLinkItem] {
+        guard let (data, http) = try? await requestData("/api/shares"), http.statusCode == 200,
+              let arr = try? JSONDecoder().decode([ShareLinkItem].self, from: data) else { return [] }
+        return arr
+    }
+
+    func createShare(ids: [Int], title: String, days: Int, password: String, allowDownload: Bool) async -> (String?, String?) {
+        do {
+            let (data, http) = try await requestData("/api/shares", method: "POST", body: [
+                "ids": ids,
+                "title": title,
+                "days": days,
+                "password": password,
+                "allow_download": allowDownload
+            ])
+            let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            if (200...299).contains(http.statusCode), let url = obj["url"] as? String {
+                return (url, nil)
+            }
+            return (nil, (obj["error"] as? String) ?? "Không tạo được liên kết")
+        } catch {
+            return (nil, error.localizedDescription)
+        }
+    }
+
+    func deleteShare(token: String) async {
+        _ = try? await requestData("/api/shares/\(token)", method: "DELETE")
+    }
+
+    func fetchStatus() async -> ServerStatusInfo? {
+        guard let (data, http) = try? await requestData("/api/status"), http.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let scan = (obj["scan"] as? [String: Any]) ?? [:]
+        let g = (obj["g"] as? [String: Any]) ?? [:]
+        let cnt = (obj["counts"] as? [String: NSNumber]) ?? [:]
+        return ServerStatusInfo(
+            scanRunning: (scan["running"] as? Bool) ?? false,
+            scanMsg: (scan["msg"] as? String) ?? "",
+            scanFound: (scan["found"] as? NSNumber)?.intValue ?? 0,
+            scanSeen: (scan["seen"] as? NSNumber)?.intValue ?? 0,
+            gConfigured: (g["configured"] as? Bool) ?? false,
+            gConnected: (g["connected"] as? Bool) ?? false,
+            gRunning: (g["running"] as? Bool) ?? false,
+            gPulling: (g["pulling"] as? Bool) ?? false,
+            gImporting: (g["importing"] as? Bool) ?? false,
+            gCur: (g["cur"] as? String) ?? "",
+            gSent: (g["sent"] as? NSNumber)?.int64Value ?? 0,
+            gTotal: (g["total"] as? NSNumber)?.int64Value ?? 0,
+            gMsg: (g["msg"] as? String) ?? "",
+            doneCount: cnt["done"]?.intValue ?? 0,
+            pendingCount: (cnt["pending"]?.intValue ?? 0) + (cnt["uploading"]?.intValue ?? 0),
+            errorCount: cnt["error"]?.intValue ?? 0,
+            noneCount: cnt["none"]?.intValue ?? 0
+        )
+    }
+
+    func triggerScan(prune: Bool = false) async -> (Bool, String?) {
+        await postJSON("/api/settings", body: ["scan": true, "prune": prune])
+    }
+
+    func triggerGoogleSync(ids: [Int]? = nil, retry: Bool = false) async -> (Bool, String?) {
+        var body: [String: Any] = [:]
+        if let ids { body["ids"] = ids }
+        if retry { body["retry"] = true }
+        return await postJSON("/api/google/sync", body: body)
+    }
+
+    func triggerGooglePull() async -> (Bool, String?) {
+        await postJSON("/api/google/pull", body: [:])
+    }
+
+    func changePassword(old: String, new: String) async -> (Bool, String?) {
+        await postJSON("/api/password", body: ["old": old, "new": new])
+    }
+
+    func fetchUsers() async -> [UserAccount] {
+        guard let (data, http) = try? await requestData("/api/users"), http.statusCode == 200,
+              let arr = try? JSONDecoder().decode([UserAccount].self, from: data) else { return [] }
+        return arr
+    }
+
+    func saveUser(name: String, role: String, password: String) async -> (Bool, String?) {
+        await postJSON("/api/users", body: ["name": name, "role": role, "password": password])
+    }
+
+    func deleteUser(name: String) async -> (Bool, String?) {
+        guard let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+            return (false, "Tên không hợp lệ")
+        }
+        do {
+            let (data, http) = try await requestData("/api/users/\(encoded)", method: "DELETE")
+            let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            return ((200...299).contains(http.statusCode), obj["error"] as? String)
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
+    func downloadFileToTemp(id: Int, filename: String) async -> URL? {
+        guard let url = fileURL(id: id, download: true) else { return nil }
+        do {
+            let (tempLoc, resp) = try await session.download(from: url)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return nil }
+            let dest = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.moveItem(at: tempLoc, to: dest)
+            return dest
+        } catch {
+            return nil
+        }
+    }
+
+    func uploadFile(fileURL: URL, filename: String, mtimeMs: Int64) async -> String {
+        guard let url = URL(string: serverURL + "/api/upload") else { return "err" }
+        let boundary = "Boundary-" + UUID().uuidString
+        let bodyFile = FileManager.default.temporaryDirectory.appendingPathComponent("up_" + UUID().uuidString + ".body")
+
+        do {
+            FileManager.default.createFile(atPath: bodyFile.path, contents: nil)
+            let out = try FileHandle(forWritingTo: bodyFile)
+            defer {
+                try? out.close()
+                try? FileManager.default.removeItem(at: bodyFile)
+            }
+
+            func writeStr(_ s: String) {
+                if let d = s.data(using: .utf8) { out.write(d) }
+            }
+
+            writeStr("--\(boundary)\r\n")
+            writeStr("Content-Disposition: form-data; name=\"mtime\"\r\n\r\n")
+            writeStr("\(mtimeMs)\r\n")
+
+            if !csrfToken.isEmpty {
+                writeStr("--\(boundary)\r\n")
+                writeStr("Content-Disposition: form-data; name=\"csrf_token\"\r\n\r\n")
+                writeStr("\(csrfToken)\r\n")
+            }
+
+            writeStr("--\(boundary)\r\n")
+            writeStr("Content-Disposition: form-data; name=\"files\"; filename=\"\(filename)\"\r\n")
+            writeStr("Content-Type: application/octet-stream\r\n\r\n")
+
+            let input = try FileHandle(forReadingFrom: fileURL)
+            defer { try? input.close() }
+            while true {
+                let chunk = input.readData(ofLength: 1024 * 1024)
+                if chunk.isEmpty { break }
+                out.write(chunk)
+            }
+
+            writeStr("\r\n--\(boundary)--\r\n")
+            try out.synchronize()
+
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            if !csrfToken.isEmpty {
+                req.setValue(csrfToken, forHTTPHeaderField: "X-CSRF-Token")
+            }
+
+            let (data, resp) = try await session.upload(for: req, fromFile: bodyFile)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return "err" }
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let arr = obj["res"] as? [String],
+               let first = arr.first {
+                return first
+            }
+            return "ok"
+        } catch {
+            return "err"
+        }
+    }
+}

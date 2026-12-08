@@ -1,10 +1,11 @@
-# PhotoVault iOS v2.0
+# PhotoVault iOS v3.0 (100% Native SwiftUI)
 
-Ứng dụng iPhone chuyên nghiệp cho máy chủ **PhotoVault** (`app.py` + `index.html`).
+Ứng dụng iPhone viết hoàn toàn bằng **SwiftUI** (không dùng WebView), kết nối trực tiếp REST API của máy chủ **PhotoVault** (`app.py`).
 
-## Tính năng v2.0
-- **3 Tab chuẩn iOS**: Thư viện, Sao lưu tự động, Cài đặt.
-- **Tự động sao lưu ảnh & video từ iPhone**: Theo dõi thư viện ảnh thời gian thực (`PHPhotoLibraryChangeObserver`) và chạy nền (`BGTaskScheduler`).
-- **Tùy chọn thông minh**: Chỉ sao lưu qua Wi-Fi, bật/tắt sao lưu Video, tự động bỏ qua ảnh trùng (SHA1).
-- **Thông báo iOS**: Báo ngay khi sao lưu xong, khi tải tệp xong hoặc khi cần đăng nhập lại.
-- **Bảo mật Keychain**: Lưu tài khoản sao lưu nền an toàn trong Apple Keychain, đồng bộ User-Agent với máy chủ Flask.
+## Tính năng đầy đủ
+- **Ảnh**: Lưới ảnh nhóm theo ngày, tìm kiếm, lọc nâng cao (Ảnh/Video/Google Photos/Năm/Sắp xếp), chọn nhiều ảnh, tải lên thủ công bằng `PhotosPicker`.
+- **Xem toàn màn hình**: Vuốt chuyển ảnh, phóng to/thu nhỏ, phát Video native (`AVPlayer`), Yêu thích, Chia sẻ link cho khách, Tải về iPhone, Xem & sửa Tên/Ghi chú, Xóa/Khôi phục.
+- **Album**: Xem, tạo, đổi tên, xóa album và thêm ảnh vào album.
+- **Tiện ích**: Yêu thích, Video, Thùng rác, Lọc tệp trùng (Tên/Dung lượng/SHA1 + xóa bản thừa), Quản lý liên kết chia sẻ, Thống kê ổ đĩa máy chủ.
+- **Sao lưu tự động**: Theo dõi thư viện ảnh iPhone và tự động sao lưu chạy nền (`BGTaskScheduler`), chỉ sao lưu qua Wi-Fi, tùy chọn Video, thông báo iOS.
+- **Cài đặt**: Tài khoản, đổi mật khẩu, quản lý người dùng (Admin), quyền thông báo.

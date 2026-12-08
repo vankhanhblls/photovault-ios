@@ -4,12 +4,13 @@ import Photos
 struct BackupView: View {
     @ObservedObject var backup = BackupManager.shared
     @ObservedObject var notif = NotificationManager.shared
+    @State private var serverStatus: ServerStatusInfo?
     @State private var showResetConfirm = false
 
     var body: some View {
         NavigationStack {
             List {
-                Section {
+                Section("Sao lưu từ iPhone này") {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             Image(systemName: backup.isRunning ? "icloud.and.arrow.up.fill" : "checkmark.icloud.fill")
@@ -29,33 +30,23 @@ struct BackupView: View {
                             ProgressView(value: backup.currentProgress)
                                 .tint(.blue)
                             HStack {
-                                Text(backup.currentFile)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                                Text(backup.currentFile).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 Spacer()
-                                Text("\(backup.processedCount)/\(backup.totalPending)")
-                                    .font(.caption.monospacedDigit())
+                                Text("\(backup.processedCount)/\(backup.totalPending)").font(.caption.monospacedDigit())
                             }
                         }
 
-                        HStack(spacing: 12) {
+                        HStack(spacing: 10) {
                             statBox(title: "Trên iPhone", value: "\(backup.totalLibraryCount)", color: .primary)
                             statBox(title: "Đã sao lưu", value: "\(backup.backedUpTotalCount)", color: .green)
                             statBox(title: "Wi-Fi", value: backup.isWiFiConnected ? "Có" : "Không", color: backup.isWiFiConnected ? .blue : .orange)
-                        }
-
-                        if let last = backup.lastBackupDate {
-                            Text("Lần sao lưu gần nhất: \(last.formatted(date: .abbreviated, time: .shortened))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
                         }
 
                         if backup.photoAuthStatus != .authorized && backup.photoAuthStatus != .limited {
                             Button {
                                 backup.requestPhotoPermission()
                             } label: {
-                                Label("Cấp quyền truy cập Thư viện ảnh", systemImage: "photo.on.rectangle.angled")
+                                Label("Cấp quyền Thư viện ảnh", systemImage: "photo.on.rectangle.angled")
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.borderedProminent)
@@ -78,27 +69,64 @@ struct BackupView: View {
                         }
                     }
                     .padding(.vertical, 6)
-                }
 
-                Section("Tùy chọn tự động") {
                     Toggle("Tự động sao lưu ảnh/video mới", isOn: $backup.autoBackupEnabled)
                     Toggle("Chỉ sao lưu khi có Wi-Fi", isOn: $backup.wifiOnly)
                     Toggle("Bao gồm cả Video", isOn: $backup.includeVideos)
                     Toggle("Thông báo khi sao lưu xong", isOn: $backup.notifyEnabled)
                         .onChange(of: backup.notifyEnabled) { newVal in
-                            if newVal && !notif.isAuthorized {
-                                notif.requestPermission()
+                            if newVal && !notif.isAuthorized { notif.requestPermission() }
+                        }
+                }
+
+                if let st = serverStatus {
+                    Section("Máy chủ & Google Photos") {
+                        HStack {
+                            Text("Đã lên Google Photos")
+                            Spacer()
+                            Text("\(st.doneCount)").foregroundStyle(.green)
+                        }
+                        HStack {
+                            Text("Chưa lên Google")
+                            Spacer()
+                            Text("\(st.noneCount)").foregroundStyle(.secondary)
+                        }
+                        if APIClient.shared.currentUser?.has("settings") == true {
+                            Button {
+                                Task {
+                                    _ = await APIClient.shared.triggerScan(prune: false)
+                                    serverStatus = await APIClient.shared.fetchStatus()
+                                }
+                            } label: {
+                                Label(st.scanRunning ? "Đang quét thư mục..." : "Quét thư mục máy chủ ngay", systemImage: "arrow.triangle.2.circlepath")
                             }
                         }
+                        if APIClient.shared.currentUser?.has("google") == true && st.gConnected {
+                            Button {
+                                Task {
+                                    _ = await APIClient.shared.triggerGoogleSync()
+                                    serverStatus = await APIClient.shared.fetchStatus()
+                                }
+                            } label: {
+                                Label("Tải tất cả lên Google Photos", systemImage: "icloud.and.arrow.up")
+                            }
+                            Button {
+                                Task {
+                                    _ = await APIClient.shared.triggerGooglePull()
+                                    serverStatus = await APIClient.shared.fetchStatus()
+                                }
+                            } label: {
+                                Label("Đồng bộ từ Google Photos về", systemImage: "icloud.and.arrow.down")
+                            }
+                        }
+                    }
                 }
 
                 if !backup.recentLogs.isEmpty {
                     Section("Hoạt động gần đây") {
-                        ForEach(backup.recentLogs.prefix(20)) { item in
+                        ForEach(backup.recentLogs.prefix(15)) { item in
                             HStack {
-                                Text(item.filename)
-                                    .font(.subheadline)
-                                    .lineLimit(1)
+                                Text(item.filename).font(.subheadline).lineLimit(1)
                                 Spacer()
                                 statusBadge(item.status)
                             }
@@ -112,34 +140,28 @@ struct BackupView: View {
                     } label: {
                         Label("Đặt lại lịch sử sao lưu", systemImage: "arrow.counterclockwise")
                     }
-                } footer: {
-                    Text("Đặt lại lịch sử sẽ cho phép ứng dụng quét lại toàn bộ ảnh trên iPhone. Máy chủ vẫn tự động lọc trùng bằng mã SHA1.")
                 }
             }
-            .navigationTitle("Sao lưu tự động")
-            .onAppear {
+            .navigationTitle("Sao lưu")
+            .refreshable {
                 backup.refreshLibraryStats()
-                notif.refreshStatus()
+                serverStatus = await APIClient.shared.fetchStatus()
+            }
+            .task {
+                backup.refreshLibraryStats()
+                serverStatus = await APIClient.shared.fetchStatus()
             }
             .alert("Đặt lại lịch sử sao lưu?", isPresented: $showResetConfirm) {
                 Button("Hủy", role: .cancel) {}
-                Button("Đặt lại", role: .destructive) {
-                    backup.resetBackupHistory()
-                }
-            } message: {
-                Text("Ứng dụng sẽ kiểm tra lại toàn bộ ảnh và video trên iPhone ở lần sao lưu tiếp theo.")
+                Button("Đặt lại", role: .destructive) { backup.resetBackupHistory() }
             }
         }
     }
 
     private func statBox(title: String, value: String, color: Color) -> some View {
         VStack(spacing: 4) {
-            Text(value)
-                .font(.headline.monospacedDigit())
-                .foregroundStyle(color)
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            Text(value).font(.headline.monospacedDigit()).foregroundStyle(color)
+            Text(title).font(.caption2).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
