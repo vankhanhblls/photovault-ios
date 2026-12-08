@@ -34,7 +34,13 @@ struct PhotoVaultApp: App {
                         AppLockManager.shared.lockIfEnabled()
                     } else if phase == .active {
                         BackupManager.shared.refreshLibraryStats()
-                        BackupManager.shared.triggerAutoBackupIfNeeded()
+                        Task {
+                            _ = await APIClient.shared.resolveBestServerURL()
+                            await BackupManager.shared.autoSyncStatusWithServerIfNeeded()
+                            await MainActor.run {
+                                BackupManager.shared.triggerAutoBackupIfNeeded()
+                            }
+                        }
                     }
                 }
         }

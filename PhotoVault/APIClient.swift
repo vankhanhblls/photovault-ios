@@ -3,11 +3,18 @@ import SwiftUI
 
 final class APIClient: ObservableObject {
     static let shared = APIClient()
-    static let userAgent = "PhotoVault-iOS/6.0"
+    static let userAgent = "PhotoVault-iOS/7.0"
 
     @Published var serverURL: String {
         didSet { UserDefaults.standard.set(serverURL, forKey: "pv_server_url") }
     }
+    @Published var localServerURL: String {
+        didSet { UserDefaults.standard.set(localServerURL, forKey: "pv_local_url") }
+    }
+    @Published var domainServerURL: String {
+        didSet { UserDefaults.standard.set(domainServerURL, forKey: "pv_domain_url") }
+    }
+    @Published var activeConnectionLabel: String = "Mặc định"
     @Published var currentUser: UserInfo?
     @Published var needSetup: Bool = false
     @Published var isCheckingAuth: Bool = true
@@ -18,6 +25,8 @@ final class APIClient: ObservableObject {
 
     private init() {
         self.serverURL = UserDefaults.standard.string(forKey: "pv_server_url") ?? ""
+        self.localServerURL = UserDefaults.standard.string(forKey: "pv_local_url") ?? ""
+        self.domainServerURL = UserDefaults.standard.string(forKey: "pv_domain_url") ?? ""
         let cfg = URLSessionConfiguration.default
         cfg.httpCookieStorage = HTTPCookieStorage.shared
         cfg.httpShouldSetCookies = true
@@ -33,13 +42,103 @@ final class APIClient: ObservableObject {
         }
     }
 
-    func normalizeURL(_ raw: String) -> String {
+    func normalizeURL(_ raw: String, defaultScheme: String = "http") -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return "" }
         if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") {
-            s = "http://" + s
+            s = defaultScheme + "://" + s
         }
         while s.hasSuffix("/") { s.removeLast() }
         return s
+    }
+
+    private func probeServer(_ baseURL: String, timeout: TimeInterval = 2.5) async -> MeResponse? {
+        guard !baseURL.isEmpty, let url = URL(string: baseURL + "/api/me") else { return nil }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = timeout
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+            return try? JSONDecoder().decode(MeResponse.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    private func syncURLsFromServer(_ me: MeResponse) async {
+        let srvLocal = normalizeURL(me.local_url ?? "", defaultScheme: "http")
+        let srvDomain = normalizeURL(me.domain_url ?? "", defaultScheme: "https")
+        await MainActor.run {
+            if !srvLocal.isEmpty && self.localServerURL.isEmpty {
+                self.localServerURL = srvLocal
+            }
+            if !srvDomain.isEmpty && self.domainServerURL.isEmpty {
+                self.domainServerURL = srvDomain
+            }
+        }
+    }
+
+    @discardableResult
+    func resolveBestServerURL() async -> Bool {
+        let local = localServerURL
+        let domain = domainServerURL
+
+        if !local.isEmpty, await probeServer(local, timeout: 2.2) != nil {
+            await MainActor.run {
+                self.serverURL = local
+                self.activeConnectionLabel = "Mạng nội bộ (IP)"
+            }
+            return true
+        }
+        if !domain.isEmpty, await probeServer(domain, timeout: 5.0) != nil {
+            await MainActor.run {
+                self.serverURL = domain
+                self.activeConnectionLabel = "Tên miền từ xa"
+            }
+            return true
+        }
+        if !serverURL.isEmpty, await probeServer(serverURL, timeout: 4.0) != nil {
+            await MainActor.run {
+                self.activeConnectionLabel = self.serverURL == local ? "Mạng nội bộ (IP)" : "Tên miền / Máy chủ"
+            }
+            return true
+        }
+        return false
+    }
+
+    func saveAndTestServers(localRaw: String, domainRaw: String) async -> (Bool, String) {
+        let local = normalizeURL(localRaw, defaultScheme: "http")
+        let domain = normalizeURL(domainRaw, defaultScheme: "https")
+        guard !local.isEmpty || !domain.isEmpty else {
+            return (false, "Vui lòng nhập ít nhất IP nội bộ hoặc Tên miền")
+        }
+        if !local.isEmpty, let decoded = await probeServer(local, timeout: 3.0) {
+            await MainActor.run {
+                self.localServerURL = local
+                if !domain.isEmpty { self.domainServerURL = domain }
+                self.serverURL = local
+                self.activeConnectionLabel = "Mạng nội bộ (IP)"
+                self.needSetup = decoded.need_setup ?? false
+                self.csrfToken = decoded.csrf ?? ""
+                if let user = decoded.user { self.currentUser = user }
+            }
+            await syncURLsFromServer(decoded)
+            return (true, "Đã kết nối qua mạng nội bộ (IP)")
+        }
+        if !domain.isEmpty, let decoded = await probeServer(domain, timeout: 6.0) {
+            await MainActor.run {
+                if !local.isEmpty { self.localServerURL = local }
+                self.domainServerURL = domain
+                self.serverURL = domain
+                self.activeConnectionLabel = "Tên miền từ xa"
+                self.needSetup = decoded.need_setup ?? false
+                self.csrfToken = decoded.csrf ?? ""
+                if let user = decoded.user { self.currentUser = user }
+            }
+            await syncURLsFromServer(decoded)
+            return (true, "Đã kết nối qua tên miền từ xa")
+        }
+        return (false, "Không kết nối được tới IP nội bộ hay Tên miền đã nhập")
     }
 
     func thumbURL(id: Int) -> URL? {
@@ -66,6 +165,7 @@ final class APIClient: ObservableObject {
     }
 
     func checkSession() async {
+        _ = await resolveBestServerURL()
         guard !serverURL.isEmpty, let url = URL(string: serverURL + "/api/me") else {
             await MainActor.run {
                 self.currentUser = nil
@@ -79,11 +179,13 @@ final class APIClient: ObservableObject {
                 let decoded = try JSONDecoder().decode(MeResponse.self, from: data)
                 self.csrfToken = decoded.csrf ?? ""
                 if let user = decoded.user {
+                    await syncURLsFromServer(decoded)
                     await MainActor.run {
                         self.currentUser = user
                         self.needSetup = false
                         self.isCheckingAuth = false
                     }
+                    Task { await BackupManager.shared.autoSyncStatusWithServerIfNeeded(force: true) }
                     return
                 }
                 if let savedUser = KeychainHelper.load(account: "username"),
@@ -161,10 +263,14 @@ final class APIClient: ObservableObject {
         if let (data, _) = try? await session.data(from: url),
            let decoded = try? JSONDecoder().decode(MeResponse.self, from: data) {
             self.csrfToken = decoded.csrf ?? self.csrfToken
+            await syncURLsFromServer(decoded)
             await MainActor.run {
                 self.currentUser = decoded.user
                 self.needSetup = decoded.need_setup ?? false
                 self.isCheckingAuth = false
+            }
+            if decoded.user != nil {
+                Task { await BackupManager.shared.autoSyncStatusWithServerIfNeeded(force: true) }
             }
         }
     }

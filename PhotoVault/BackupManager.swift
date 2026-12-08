@@ -72,6 +72,7 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
     private var backedUpIDs: Set<String> = []
     private let idsFileURL: URL
     private var lastKnownAssetCount: Int = -1
+    private var lastServerSyncTime: Date = .distantPast
 
     private override init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -201,8 +202,23 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
         saveBackedUpIDs()
         backedUpTotalCount = 0
         recentLogs.removeAll()
-        statusText = "Đã đặt lại lịch sử sao lưu"
+        statusText = "Đang đồng bộ lại trạng thái từ máy chủ..."
         libraryRevision &+= 1
+        Task {
+            let matched = await self.syncBackupStatusWithServer()
+            await MainActor.run {
+                self.statusText = matched > 0
+                    ? "Đã đặt lại & tự động đối chiếu \(matched) tệp có sẵn trên máy chủ"
+                    : "Đã đặt lại lịch sử sao lưu"
+            }
+        }
+    }
+
+    func autoSyncStatusWithServerIfNeeded(force: Bool = false) async {
+        guard APIClient.shared.currentUser != nil else { return }
+        if !force && Date().timeIntervalSince(lastServerSyncTime) < 20 { return }
+        lastServerSyncTime = Date()
+        _ = await syncBackupStatusWithServer()
     }
 
     func stopBackup() {
@@ -445,6 +461,9 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
             }
             return
         }
+
+        await MainActor.run { self.statusText = "Đang đối chiếu trạng thái với máy chủ..." }
+        _ = await syncBackupStatusWithServer()
 
         let allAssets = fetchAllAssets()
         let pending = allAssets.filter { !backedUpIDs.contains($0.localIdentifier) }

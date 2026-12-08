@@ -9,6 +9,10 @@ struct SettingsView: View {
     @State private var oldPw = ""
     @State private var newPw = ""
     @State private var pwMsg: String?
+    @State private var showServerEdit = false
+    @State private var editLocalURL = ""
+    @State private var editDomainURL = ""
+    @State private var serverMsg: String?
 
     var body: some View {
         NavigationStack {
@@ -21,9 +25,18 @@ struct SettingsView: View {
                             Text("\(user.name) (\(user.role))").foregroundStyle(.secondary)
                         }
                         HStack {
-                            Text("Máy chủ")
+                            Text("Đang kết nối")
                             Spacer()
-                            Text(api.serverURL).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(api.activeConnectionLabel).font(.caption.weight(.semibold)).foregroundStyle(.blue)
+                                Text(api.serverURL).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        Button("Cấu hình IP nội bộ & Tên miền") {
+                            editLocalURL = api.localServerURL
+                            editDomainURL = api.domainServerURL
+                            serverMsg = nil
+                            showServerEdit = true
                         }
                         Button("Đổi mật khẩu") {
                             oldPw = ""
@@ -89,12 +102,44 @@ struct SettingsView: View {
                     HStack {
                         Text("Phiên bản")
                         Spacer()
-                        Text("6.0.0 Native").foregroundStyle(.secondary)
+                        Text("7.0.0 Native").foregroundStyle(.secondary)
                     }
                 }
             }
             .navigationTitle("Cài đặt")
             .onAppear { notif.refreshStatus() }
+            .sheet(isPresented: $showServerEdit) {
+                NavigationStack {
+                    Form {
+                        Section("Địa chỉ kết nối") {
+                            TextField("IP nội bộ (vd: http://192.168.1.100:5006)", text: $editLocalURL)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .keyboardType(.URL)
+                            TextField("Tên miền từ xa (vd: https://photos.tenmien.com)", text: $editDomainURL)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .keyboardType(.URL)
+                        }
+                        if let serverMsg {
+                            Text(serverMsg).font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Button("Lưu & tự động chọn kết nối tốt nhất") {
+                            Task {
+                                let (ok, msg) = await api.saveAndTestServers(localRaw: editLocalURL, domainRaw: editDomainURL)
+                                await MainActor.run {
+                                    serverMsg = msg
+                                    if ok { showServerEdit = false }
+                                }
+                            }
+                        }
+                    }
+                    .navigationTitle("IP & Tên miền")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Đóng") { showServerEdit = false } }
+                    }
+                }
+            }
             .sheet(isPresented: $showChangePw) {
                 NavigationStack {
                     Form {

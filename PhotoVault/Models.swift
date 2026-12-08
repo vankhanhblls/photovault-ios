@@ -14,6 +14,8 @@ struct MeResponse: Codable {
     let user: UserInfo?
     let need_setup: Bool?
     let csrf: String?
+    let local_url: String?
+    let domain_url: String?
 }
 
 struct MediaItem: Identifiable, Hashable {
@@ -130,6 +132,10 @@ struct ServerSettingsInfo: Codable {
     let auto_scan: Bool?
     let interval: Int?
     let auto_google: Bool?
+    let local_url: String?
+    let domain_url: String?
+    let lan_ip: String?
+    let port: Int?
 }
 
 struct GoogleConfigInfo: Codable {

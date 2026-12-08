@@ -2,7 +2,8 @@ import SwiftUI
 
 struct AuthView: View {
     @ObservedObject var api = APIClient.shared
-    @State private var serverInput: String = ""
+    @State private var localInput: String = ""
+    @State private var domainInput: String = ""
     @State private var username: String = ""
     @State private var password: String = ""
     @State private var serverConnected: Bool = false
@@ -21,7 +22,7 @@ struct AuthView: View {
                     VStack(spacing: 6) {
                         Text("PhotoVault")
                             .font(.largeTitle.bold())
-                        Text(serverConnected ? (api.needSetup ? "Tạo tài khoản quản trị đầu tiên" : "Đăng nhập thư viện ảnh của bạn") : "Kết nối đến máy chủ PhotoVault")
+                        Text(serverConnected ? (api.needSetup ? "Tạo tài khoản quản trị đầu tiên" : "Đăng nhập thư viện ảnh của bạn") : "Kết nối qua IP nội bộ hoặc Tên miền")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -44,8 +45,11 @@ struct AuthView: View {
                 }
             }
             .onAppear {
-                if serverInput.isEmpty {
-                    serverInput = api.serverURL.isEmpty ? "http://192.168.1.100:5006" : api.serverURL
+                if localInput.isEmpty {
+                    localInput = api.localServerURL.isEmpty ? (api.serverURL.isEmpty ? "http://192.168.1.100:5006" : api.serverURL) : api.localServerURL
+                }
+                if domainInput.isEmpty {
+                    domainInput = api.domainServerURL
                 }
                 if username.isEmpty {
                     username = KeychainHelper.load(account: "username") ?? ""
@@ -58,17 +62,34 @@ struct AuthView: View {
     }
 
     private var serverInputSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Địa chỉ máy chủ").font(.caption).foregroundStyle(.secondary)
-            HStack {
-                TextField("http://192.168.1.100:5006", text: $serverInput)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                    .padding(12)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-                if serverConnected {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("IP mạng nội bộ (LAN - ưu tiên khi ở nhà)").font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    TextField("http://192.168.1.100:5006", text: $localInput)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .padding(12)
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+                    if serverConnected && api.serverURL == api.localServerURL && !api.localServerURL.isEmpty {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Tên miền từ xa (tùy chọn - dùng khi ra ngoài)").font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    TextField("https://photos.tenmien.com", text: $domainInput)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .padding(12)
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+                    if serverConnected && api.serverURL == api.domainServerURL && !api.domainServerURL.isEmpty {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    }
                 }
             }
         }
@@ -78,13 +99,13 @@ struct AuthView: View {
         Button { connectServer() } label: {
             HStack {
                 if busy { ProgressView().tint(.white) }
-                Text(busy ? "Đang kiểm tra..." : "Kết nối máy chủ").fontWeight(.semibold)
+                Text(busy ? "Đang kiểm tra kết nối..." : "Kết nối máy chủ").fontWeight(.semibold)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
         }
         .buttonStyle(.borderedProminent)
-        .disabled(busy || serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .disabled(busy || (localInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && domainInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
     }
 
     private var credentialsSection: some View {
@@ -126,7 +147,7 @@ struct AuthView: View {
         errorMsg = nil
         busy = true
         Task {
-            let (ok, msg, _) = await api.testServer(serverInput)
+            let (ok, msg) = await api.saveAndTestServers(localRaw: localInput, domainRaw: domainInput)
             await MainActor.run {
                 busy = false
                 if ok { serverConnected = true }
