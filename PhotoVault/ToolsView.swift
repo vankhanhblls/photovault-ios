@@ -10,36 +10,29 @@ struct ToolsView: View {
                     NavigationLink {
                         GalleryView(viewMode: "fav", albumId: nil, title: "Yêu thích")
                     } label: {
-                        Label("Yêu thích", systemImage: "star.fill")
-                            .badge(stats?.favorites ?? 0)
+                        Label("Yêu thích", systemImage: "star.fill").badge(stats?.favorites ?? 0)
                     }
 
                     NavigationLink {
                         GalleryView(viewMode: "video", albumId: nil, title: "Video")
                     } label: {
-                        Label("Video", systemImage: "video.fill")
-                            .badge(stats?.videos ?? 0)
+                        Label("Video", systemImage: "video.fill").badge(stats?.videos ?? 0)
                     }
 
                     NavigationLink {
                         GalleryView(viewMode: "trash", albumId: nil, title: "Thùng rác")
                     } label: {
-                        Label("Thùng rác", systemImage: "trash")
-                            .badge(stats?.trash ?? 0)
+                        Label("Thùng rác", systemImage: "trash").badge(stats?.trash ?? 0)
                     }
                 }
 
                 Section("Công cụ quản lý") {
-                    NavigationLink {
-                        DuplicatesView()
-                    } label: {
+                    NavigationLink { DuplicatesView() } label: {
                         Label("Lọc tệp trùng lặp", systemImage: "doc.on.doc")
                     }
 
                     if APIClient.shared.currentUser?.has("edit") == true {
-                        NavigationLink {
-                            SharesListView()
-                        } label: {
+                        NavigationLink { SharesListView() } label: {
                             Label("Liên kết chia sẻ", systemImage: "link")
                         }
                     }
@@ -103,14 +96,11 @@ struct DuplicatesView: View {
                 List {
                     Section {
                         HStack {
-                            Text("\(res.totalGroups) nhóm · \(res.totalItems) tệp")
-                                .font(.subheadline)
+                            Text("\(res.totalGroups) nhóm · \(res.totalItems) tệp").font(.subheadline)
                             Spacer()
                             if APIClient.shared.currentUser?.has("delete") == true {
-                                Button("Xóa bản thừa", role: .destructive) {
-                                    deleteExtras(res)
-                                }
-                                .buttonStyle(.bordered)
+                                Button("Xóa bản thừa", role: .destructive) { deleteExtras(res) }
+                                    .buttonStyle(.bordered)
                             }
                         }
                     }
@@ -119,9 +109,13 @@ struct DuplicatesView: View {
                         Section(group.label) {
                             ForEach(Array(group.items.enumerated()), id: \.element.id) { idx, item in
                                 HStack(spacing: 12) {
-                                    AuthImage(url: APIClient.shared.thumbURL(id: item.id), contentMode: .fill)
-                                        .frame(width: 48, height: 48)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    AuthImage(
+                                        url: APIClient.shared.thumbURL(id: item.id),
+                                        videoFallbackURL: item.isVideo ? APIClient.shared.fileURL(id: item.id) : nil,
+                                        contentMode: .fill
+                                    )
+                                    .frame(width: 48, height: 48)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
                                     VStack(alignment: .leading) {
                                         Text(item.name).font(.subheadline).lineLimit(1)
                                         Text(formatBytes(item.size)).font(.caption).foregroundStyle(.secondary)
@@ -142,8 +136,7 @@ struct DuplicatesView: View {
                 }
             } else {
                 Spacer()
-                Text("Không tìm thấy tệp trùng nào.")
-                    .foregroundStyle(.secondary)
+                Text("Không tìm thấy tệp trùng nào.").foregroundStyle(.secondary)
                 Spacer()
             }
         }
@@ -173,14 +166,12 @@ struct SharesListView: View {
     var body: some View {
         List {
             if shares.isEmpty {
-                Text("Chưa có liên kết chia sẻ nào.")
-                    .foregroundStyle(.secondary)
+                Text("Chưa có liên kết chia sẻ nào.").foregroundStyle(.secondary)
             } else {
                 ForEach(shares) { item in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text(item.title.isEmpty ? "Ảnh & Video chia sẻ" : item.title)
-                                .font(.headline)
+                            Text(item.title.isEmpty ? "Ảnh & Video chia sẻ" : item.title).font(.headline)
                             Spacer()
                             Text(item.expired ? "Hết hạn" : "Hoạt động")
                                 .font(.caption2.weight(.semibold))
@@ -189,28 +180,18 @@ struct SharesListView: View {
                                 .background((item.expired ? Color.red : Color.green).opacity(0.15), in: Capsule())
                                 .foregroundStyle(item.expired ? .red : .green)
                         }
-                        Text("\(item.count) mục · \(item.views) lượt xem")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(item.url)
-                            .font(.caption2)
-                            .foregroundStyle(.blue)
-                            .lineLimit(1)
+                        Text("\(item.count) mục · \(item.views) lượt xem").font(.caption).foregroundStyle(.secondary)
+                        Text(item.url).font(.caption2).foregroundStyle(.blue).lineLimit(1)
                         HStack {
-                            Button("Sao chép") {
-                                UIPasteboard.general.string = item.url
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-
+                            Button("Sao chép") { UIPasteboard.general.string = item.url }
+                                .buttonStyle(.bordered).controlSize(.small)
                             Button("Thu hồi", role: .destructive) {
                                 Task {
                                     await APIClient.shared.deleteShare(token: item.token)
                                     shares = await APIClient.shared.fetchShares()
                                 }
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .buttonStyle(.bordered).controlSize(.small)
                         }
                     }
                     .padding(.vertical, 4)

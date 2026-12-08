@@ -3,7 +3,7 @@ import SwiftUI
 
 final class APIClient: ObservableObject {
     static let shared = APIClient()
-    static let userAgent = "PhotoVault-iOS/3.0"
+    static let userAgent = "PhotoVault-iOS/4.0"
 
     @Published var serverURL: String {
         didSet { UserDefaults.standard.set(serverURL, forKey: "pv_server_url") }
@@ -89,9 +89,7 @@ final class APIClient: ObservableObject {
                 return
             }
         } catch {}
-        await MainActor.run {
-            self.isCheckingAuth = false
-        }
+        await MainActor.run { self.isCheckingAuth = false }
     }
 
     func testServer(_ rawURL: String) async -> (Bool, String, Bool) {
@@ -111,9 +109,7 @@ final class APIClient: ObservableObject {
                 self.serverURL = normalized
                 self.needSetup = decoded.need_setup ?? false
                 self.csrfToken = decoded.csrf ?? ""
-                if let user = decoded.user {
-                    self.currentUser = user
-                }
+                if let user = decoded.user { self.currentUser = user }
             }
             return (true, "Kết nối thành công", decoded.need_setup ?? false)
         } catch {
@@ -166,15 +162,11 @@ final class APIClient: ObservableObject {
         _ = await postJSON("/api/logout", body: [:])
         KeychainHelper.delete(account: "password")
         csrfToken = ""
-        await MainActor.run {
-            self.currentUser = nil
-        }
+        await MainActor.run { self.currentUser = nil }
     }
 
     func requestData(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> (Data, HTTPURLResponse) {
-        guard let url = URL(string: serverURL + path) else {
-            throw URLError(.badURL)
-        }
+        guard let url = URL(string: serverURL + path) else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.httpMethod = method
         if !csrfToken.isEmpty && method != "GET" {
@@ -185,9 +177,7 @@ final class APIClient: ObservableObject {
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse else {
-            throw URLError(.badServerResponse)
-        }
+        guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         if http.statusCode == 401 {
             await MainActor.run { self.currentUser = nil }
         }
@@ -261,9 +251,7 @@ final class APIClient: ObservableObject {
         guard let (data, http) = try? await requestData("/api/info/\(id)"), http.statusCode == 200,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
         var out: [String: String] = [:]
-        for (k, v) in obj {
-            out[k] = "\(v)"
-        }
+        for (k, v) in obj { out[k] = "\(v)" }
         return out
     }
 
@@ -273,6 +261,25 @@ final class APIClient: ObservableObject {
 
     func mediaAction(ids: [Int], op: String) async -> (Bool, String?) {
         await postJSON("/api/action", body: ["ids": ids, "op": op])
+    }
+
+    func downloadZip(ids: [Int]) async -> URL? {
+        guard let url = URL(string: serverURL + "/api/zip") else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !csrfToken.isEmpty { req.setValue(csrfToken, forHTTPHeaderField: "X-CSRF-Token") }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["ids": ids])
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return nil }
+            let dest = FileManager.default.temporaryDirectory.appendingPathComponent("photos.zip")
+            try? FileManager.default.removeItem(at: dest)
+            try data.write(to: dest)
+            return dest
+        } catch {
+            return nil
+        }
     }
 
     func fetchAlbums() async -> [AlbumItem] {
@@ -376,6 +383,34 @@ final class APIClient: ObservableObject {
             errorCount: cnt["error"]?.intValue ?? 0,
             noneCount: cnt["none"]?.intValue ?? 0
         )
+    }
+
+    func fetchServerSettings() async -> ServerSettingsInfo? {
+        guard let (data, http) = try? await requestData("/api/settings"), http.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(ServerSettingsInfo.self, from: data)
+    }
+
+    func updateServerSettings(_ body: [String: Any]) async -> (Bool, String?) {
+        await postJSON("/api/settings", body: body)
+    }
+
+    func fetchDrives() async -> [DriveInfo] {
+        guard let (data, http) = try? await requestData("/api/drives"), http.statusCode == 200,
+              let arr = try? JSONDecoder().decode([DriveInfo].self, from: data) else { return [] }
+        return arr
+    }
+
+    func fetchGoogleConfig() async -> GoogleConfigInfo? {
+        guard let (data, http) = try? await requestData("/api/google/config"), http.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(GoogleConfigInfo.self, from: data)
+    }
+
+    func saveGoogleConfig(clientId: String, clientSecret: String, rawJson: String) async -> (Bool, String?) {
+        await postJSON("/api/google/config", body: ["client_id": clientId, "client_secret": clientSecret, "json": rawJson])
+    }
+
+    func deleteGoogleConfig() async {
+        _ = try? await requestData("/api/google/config", method: "DELETE")
     }
 
     func triggerScan(prune: Bool = false) async -> (Bool, String?) {

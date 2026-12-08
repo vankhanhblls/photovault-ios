@@ -118,57 +118,40 @@ struct MediaViewerView: View {
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                    }
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
                 }
                 ToolbarItem(placement: .principal) {
-                    Text(currentItem?.name ?? "")
-                        .font(.footnote)
-                        .lineLimit(1)
+                    Text(currentItem?.name ?? "").font(.footnote).lineLimit(1)
                 }
                 ToolbarItemGroup(placement: .bottomBar) {
                     if let item = currentItem {
                         if APIClient.shared.currentUser?.has("edit") == true {
-                            Button {
-                                toggleFav(item)
-                            } label: {
+                            Button { toggleFav(item) } label: {
                                 Image(systemName: item.fav ? "star.fill" : "star")
                                     .foregroundStyle(item.fav ? .yellow : .white)
                             }
                             Spacer()
-                            Button {
-                                showShareLink = true
-                            } label: {
+                            Button { showShareLink = true } label: {
                                 Image(systemName: "link.badge.plus")
                             }
                             Spacer()
                         }
 
                         if APIClient.shared.currentUser?.has("download") == true {
-                            Button {
-                                downloadCurrent(item)
-                            } label: {
-                                if downloading {
-                                    ProgressView().tint(.white)
-                                } else {
-                                    Image(systemName: "square.and.arrow.down")
-                                }
+                            Button { downloadCurrent(item) } label: {
+                                if downloading { ProgressView().tint(.white) }
+                                else { Image(systemName: "square.and.arrow.down") }
                             }
                             Spacer()
                         }
 
-                        Button {
-                            showInfo = true
-                        } label: {
+                        Button { showInfo = true } label: {
                             Image(systemName: "info.circle")
                         }
 
                         if APIClient.shared.currentUser?.has("delete") == true {
                             Spacer()
-                            Button(role: .destructive) {
-                                trashOrRestore(item)
-                            } label: {
+                            Button(role: .destructive) { trashOrRestore(item) } label: {
                                 Image(systemName: isTrashView ? "arrow.uturn.backward" : "trash")
                                     .foregroundStyle(isTrashView ? .green : .red)
                             }
@@ -186,9 +169,7 @@ struct MediaViewerView: View {
                 }
             }
             .sheet(isPresented: $showShareLink) {
-                if let item = currentItem {
-                    CreateShareSheet(ids: [item.id])
-                }
+                if let item = currentItem { CreateShareSheet(ids: [item.id]) }
             }
             .sheet(item: Binding(
                 get: { shareFileURL.map { IdentifiableURL(url: $0) } },
@@ -243,11 +224,8 @@ struct MediaViewerView: View {
                 await MainActor.run {
                     items.remove(at: currentIndex)
                     onChanged()
-                    if items.isEmpty {
-                        dismiss()
-                    } else if currentIndex >= items.count {
-                        currentIndex = items.count - 1
-                    }
+                    if items.isEmpty { dismiss() }
+                    else if currentIndex >= items.count { currentIndex = items.count - 1 }
                 }
             }
         }
@@ -270,20 +248,15 @@ struct MediaInfoSheet: View {
                 if APIClient.shared.currentUser?.has("edit") == true {
                     Section("Chỉnh sửa") {
                         TextField("Tên tệp", text: $name)
-                        TextField("Ghi chú", text: $note, axis: .vertical)
-                            .lineLimit(3...5)
-                        Button {
-                            saveMeta()
-                        } label: {
+                        TextField("Ghi chú", text: $note, axis: .vertical).lineLimit(3...5)
+                        Button { saveMeta() } label: {
                             HStack {
                                 if saving { ProgressView() }
                                 Text("Lưu thay đổi")
                             }
                         }
                         .disabled(saving)
-                        if let msg {
-                            Text(msg).font(.footnote).foregroundStyle(.secondary)
-                        }
+                        if let msg { Text(msg).font(.footnote).foregroundStyle(.secondary) }
                     }
                 }
                 Section("Thông tin chi tiết") {
@@ -300,9 +273,7 @@ struct MediaInfoSheet: View {
             }
             .navigationTitle("Chi tiết")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Đóng") { dismiss() }
-                }
+                ToolbarItem(placement: .cancellationAction) { Button("Đóng") { dismiss() } }
             }
             .task {
                 name = item.name
@@ -357,9 +328,7 @@ struct CreateShareSheet: View {
                 }
 
                 Section {
-                    Button {
-                        create()
-                    } label: {
+                    Button { create() } label: {
                         HStack {
                             if creating { ProgressView() }
                             Text("Tạo liên kết chia sẻ")
@@ -368,16 +337,12 @@ struct CreateShareSheet: View {
                     .disabled(creating)
                 }
 
-                if let errorMsg {
-                    Text(errorMsg).foregroundStyle(.red).font(.footnote)
-                }
+                if let errorMsg { Text(errorMsg).foregroundStyle(.red).font(.footnote) }
 
                 if let createdURL {
                     Section("Liên kết đã tạo") {
                         Text(createdURL).font(.footnote).textSelection(.enabled)
-                        Button {
-                            UIPasteboard.general.string = createdURL
-                        } label: {
+                        Button { UIPasteboard.general.string = createdURL } label: {
                             Label("Sao chép liên kết", systemImage: "doc.on.doc")
                         }
                     }
@@ -385,9 +350,7 @@ struct CreateShareSheet: View {
             }
             .navigationTitle("Chia sẻ cho khách")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Đóng") { dismiss() }
-                }
+                ToolbarItem(placement: .cancellationAction) { Button("Đóng") { dismiss() } }
             }
         }
     }

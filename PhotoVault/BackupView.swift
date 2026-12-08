@@ -17,18 +17,14 @@ struct BackupView: View {
                                 .font(.title2)
                                 .foregroundStyle(backup.isRunning ? .blue : .green)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(backup.isRunning ? "Đang sao lưu..." : "Trạng thái sao lưu")
-                                    .font(.headline)
-                                Text(backup.statusText)
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
+                                Text(backup.isRunning ? "Đang sao lưu..." : "Trạng thái sao lưu").font(.headline)
+                                Text(backup.statusText).font(.footnote).foregroundStyle(.secondary)
                             }
                             Spacer()
                         }
 
                         if backup.isRunning {
-                            ProgressView(value: backup.currentProgress)
-                                .tint(.blue)
+                            ProgressView(value: backup.currentProgress).tint(.blue)
                             HStack {
                                 Text(backup.currentFile).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 Spacer()
@@ -43,27 +39,18 @@ struct BackupView: View {
                         }
 
                         if backup.photoAuthStatus != .authorized && backup.photoAuthStatus != .limited {
-                            Button {
-                                backup.requestPhotoPermission()
-                            } label: {
-                                Label("Cấp quyền Thư viện ảnh", systemImage: "photo.on.rectangle.angled")
-                                    .frame(maxWidth: .infinity)
+                            Button { backup.requestPhotoPermission() } label: {
+                                Label("Cấp quyền Thư viện ảnh", systemImage: "photo.on.rectangle.angled").frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.borderedProminent)
                         } else if backup.isRunning {
-                            Button(role: .destructive) {
-                                backup.stopBackup()
-                            } label: {
-                                Label("Dừng sao lưu", systemImage: "stop.circle.fill")
-                                    .frame(maxWidth: .infinity)
+                            Button(role: .destructive) { backup.stopBackup() } label: {
+                                Label("Dừng sao lưu", systemImage: "stop.circle.fill").frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.borderedProminent)
                         } else {
-                            Button {
-                                backup.startManualBackup()
-                            } label: {
-                                Label("Sao lưu ngay", systemImage: "icloud.and.arrow.up")
-                                    .frame(maxWidth: .infinity)
+                            Button { backup.startManualBackup() } label: {
+                                Label("Sao lưu ngay", systemImage: "icloud.and.arrow.up").frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.borderedProminent)
                         }
@@ -73,7 +60,7 @@ struct BackupView: View {
                     Toggle("Tự động sao lưu ảnh/video mới", isOn: $backup.autoBackupEnabled)
                     Toggle("Chỉ sao lưu khi có Wi-Fi", isOn: $backup.wifiOnly)
                     Toggle("Bao gồm cả Video", isOn: $backup.includeVideos)
-                    Toggle("Thông báo khi sao lưu xong", isOn: $backup.notifyEnabled)
+                    Toggle("Thông báo tiến trình & ảnh mới", isOn: $backup.notifyEnabled)
                         .onChange(of: backup.notifyEnabled) { newVal in
                             if newVal && !notif.isAuthorized { notif.requestPermission() }
                         }
@@ -91,6 +78,13 @@ struct BackupView: View {
                             Spacer()
                             Text("\(st.noneCount)").foregroundStyle(.secondary)
                         }
+                        if st.errorCount > 0 {
+                            HStack {
+                                Text("Lỗi Google Photos")
+                                Spacer()
+                                Text("\(st.errorCount)").foregroundStyle(.red)
+                            }
+                        }
                         if APIClient.shared.currentUser?.has("settings") == true {
                             Button {
                                 Task {
@@ -99,6 +93,14 @@ struct BackupView: View {
                                 }
                             } label: {
                                 Label(st.scanRunning ? "Đang quét thư mục..." : "Quét thư mục máy chủ ngay", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            Button {
+                                Task {
+                                    _ = await APIClient.shared.triggerScan(prune: true)
+                                    serverStatus = await APIClient.shared.fetchStatus()
+                                }
+                            } label: {
+                                Label("Quét & dọn tệp đã xóa", systemImage: "sparkles")
                             }
                         }
                         if APIClient.shared.currentUser?.has("google") == true && st.gConnected {
@@ -109,6 +111,16 @@ struct BackupView: View {
                                 }
                             } label: {
                                 Label("Tải tất cả lên Google Photos", systemImage: "icloud.and.arrow.up")
+                            }
+                            if st.errorCount > 0 {
+                                Button {
+                                    Task {
+                                        _ = await APIClient.shared.triggerGoogleSync(retry: true)
+                                        serverStatus = await APIClient.shared.fetchStatus()
+                                    }
+                                } label: {
+                                    Label("Thử lại mục lỗi Google", systemImage: "arrow.clockwise")
+                                }
                             }
                             Button {
                                 Task {
@@ -135,9 +147,7 @@ struct BackupView: View {
                 }
 
                 Section {
-                    Button(role: .destructive) {
-                        showResetConfirm = true
-                    } label: {
+                    Button(role: .destructive) { showResetConfirm = true } label: {
                         Label("Đặt lại lịch sử sao lưu", systemImage: "arrow.counterclockwise")
                     }
                 }

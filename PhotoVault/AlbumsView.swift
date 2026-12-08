@@ -20,8 +20,7 @@ struct AlbumsView: View {
                         Image(systemName: "rectangle.stack")
                             .font(.system(size: 48))
                             .foregroundStyle(.secondary)
-                        Text("Chưa có album nào")
-                            .foregroundStyle(.secondary)
+                        Text("Chưa có album nào").foregroundStyle(.secondary)
                     }
                     .padding(.top, 80)
                 } else {
@@ -44,13 +43,8 @@ struct AlbumsView: View {
                                     .aspectRatio(1, contentMode: .fit)
                                     .clipShape(RoundedRectangle(cornerRadius: 14))
 
-                                    Text(album.name)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    Text("\(album.n) mục")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                    Text(album.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                                    Text("\(album.n) mục").font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                             .contextMenu {
@@ -58,17 +52,13 @@ struct AlbumsView: View {
                                     Button {
                                         renamingAlbum = album
                                         renameText = album.name
-                                    } label: {
-                                        Label("Đổi tên", systemImage: "pencil")
-                                    }
+                                    } label: { Label("Đổi tên", systemImage: "pencil") }
                                     Button(role: .destructive) {
                                         Task {
                                             _ = await APIClient.shared.deleteAlbum(id: album.id)
                                             await reload()
                                         }
-                                    } label: {
-                                        Label("Xóa album", systemImage: "trash")
-                                    }
+                                    } label: { Label("Xóa album", systemImage: "trash") }
                                 }
                             }
                         }
@@ -81,12 +71,7 @@ struct AlbumsView: View {
             .toolbar {
                 if APIClient.shared.currentUser?.has("edit") == true {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            newName = ""
-                            showCreate = true
-                        } label: {
-                            Image(systemName: "plus")
-                        }
+                        Button { newName = ""; showCreate = true } label: { Image(systemName: "plus") }
                     }
                 }
             }
@@ -94,10 +79,7 @@ struct AlbumsView: View {
                 TextField("Tên album", text: $newName)
                 Button("Hủy", role: .cancel) {}
                 Button("Tạo") {
-                    Task {
-                        _ = await APIClient.shared.createAlbum(name: newName)
-                        await reload()
-                    }
+                    Task { _ = await APIClient.shared.createAlbum(name: newName); await reload() }
                 }
             }
             .alert("Đổi tên album", isPresented: Binding(
@@ -108,10 +90,7 @@ struct AlbumsView: View {
                 Button("Hủy", role: .cancel) {}
                 Button("Lưu") {
                     if let alb = renamingAlbum {
-                        Task {
-                            _ = await APIClient.shared.renameAlbum(id: alb.id, name: renameText)
-                            await reload()
-                        }
+                        Task { _ = await APIClient.shared.renameAlbum(id: alb.id, name: renameText); await reload() }
                     }
                 }
             }

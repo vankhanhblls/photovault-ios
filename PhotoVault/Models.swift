@@ -114,6 +114,32 @@ struct UserAccount: Identifiable, Codable {
     let perms: [String]
 }
 
+struct DriveInfo: Identifiable, Codable {
+    var id: String { path }
+    let path: String
+    let label: String
+    let fs: String
+    let device: String
+    let total: Int64
+    let free: Int64
+}
+
+struct ServerSettingsInfo: Codable {
+    let storage: String?
+    let roots: [String]?
+    let auto_scan: Bool?
+    let interval: Int?
+    let auto_google: Bool?
+}
+
+struct GoogleConfigInfo: Codable {
+    let configured: Bool
+    let client_id_masked: String
+    let redirect_uri: String
+    let encrypted: Bool
+    let cipher: String
+}
+
 struct ServerStatusInfo {
     let scanRunning: Bool
     let scanMsg: String

@@ -18,36 +18,24 @@ struct ContentView: View {
                     NavigationStack {
                         GalleryView(viewMode: "all", albumId: nil, title: "Ảnh")
                     }
-                    .tabItem {
-                        Label("Ảnh", systemImage: "photo.on.rectangle.angled")
-                    }
+                    .tabItem { Label("Ảnh", systemImage: "photo.on.rectangle.angled") }
 
                     AlbumsView()
-                        .tabItem {
-                            Label("Album", systemImage: "rectangle.stack")
-                        }
+                        .tabItem { Label("Album", systemImage: "rectangle.stack") }
 
                     ToolsView()
-                        .tabItem {
-                            Label("Tiện ích", systemImage: "square.grid.2x2")
-                        }
+                        .tabItem { Label("Tiện ích", systemImage: "square.grid.2x2") }
 
                     BackupView()
-                        .tabItem {
-                            Label("Sao lưu", systemImage: backup.isRunning ? "icloud.and.arrow.up.fill" : "icloud.and.arrow.up")
-                        }
+                        .tabItem { Label("Sao lưu", systemImage: backup.isRunning ? "icloud.and.arrow.up.fill" : "icloud.and.arrow.up") }
 
                     SettingsView()
-                        .tabItem {
-                            Label("Cài đặt", systemImage: "gearshape")
-                        }
+                        .tabItem { Label("Cài đặt", systemImage: "gearshape") }
                 }
             } else {
                 AuthView()
             }
         }
-        .task {
-            await api.checkSession()
-        }
+        .task { await api.checkSession() }
     }
 }

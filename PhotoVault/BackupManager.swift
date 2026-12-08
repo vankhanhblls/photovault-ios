@@ -65,6 +65,7 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
     private var cancelRequested = false
     private var backedUpIDs: Set<String> = []
     private let idsFileURL: URL
+    private var lastKnownAssetCount: Int = -1
 
     private override init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -81,6 +82,7 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
         startNetworkMonitor()
         PHPhotoLibrary.shared().register(self)
         refreshLibraryStats()
+        lastKnownAssetCount = totalLibraryCount
     }
 
     deinit {
@@ -127,7 +129,34 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
 
     func photoLibraryDidChange(_ changeInstance: PHChange) {
         DispatchQueue.main.async {
+            let oldCount = self.lastKnownAssetCount
             self.refreshLibraryStats()
+            let newPending = self.fetchAllAssets().filter { !self.backedUpIDs.contains($0.localIdentifier) }.count
+            if oldCount >= 0 && self.totalLibraryCount > oldCount && newPending > 0 {
+                let added = self.totalLibraryCount - oldCount
+                if self.autoBackupEnabled {
+                    if self.wifiOnly && !self.isWiFiConnected {
+                        NotificationManager.shared.send(
+                            title: "Phát hiện \(added) ảnh/video mới",
+                            body: "Đang chờ kết nối Wi-Fi để tự động sao lưu lên PhotoVault.",
+                            identifier: NotificationManager.newMediaId
+                        )
+                    } else {
+                        NotificationManager.shared.send(
+                            title: "Phát hiện \(added) ảnh/video mới",
+                            body: "Đang bắt đầu sao lưu lên máy chủ PhotoVault...",
+                            identifier: NotificationManager.newMediaId
+                        )
+                    }
+                } else {
+                    NotificationManager.shared.send(
+                        title: "Có \(added) ảnh/video mới chưa sao lưu",
+                        body: "Mở PhotoVault để sao lưu ngay lên máy chủ.",
+                        identifier: NotificationManager.newMediaId
+                    )
+                }
+            }
+            self.lastKnownAssetCount = self.totalLibraryCount
             self.triggerAutoBackupIfNeeded()
         }
     }
@@ -137,6 +166,7 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
             DispatchQueue.main.async {
                 self.photoAuthStatus = status
                 self.refreshLibraryStats()
+                self.lastKnownAssetCount = self.totalLibraryCount
                 completion?(status)
             }
         }
@@ -281,6 +311,8 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
             }
         }
 
+        NotificationManager.shared.updateBackupProgress(processed: 0, total: pending.count, filename: "Đang chuẩn bị...")
+
         for (index, asset) in pending.enumerated() {
             if cancelRequested { break }
             if wifiOnly && !isWiFiConnected {
@@ -301,6 +333,10 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
             await MainActor.run {
                 self.currentFile = filename
                 self.statusText = "Đang sao lưu \(index + 1)/\(pending.count): \(filename)"
+            }
+
+            if index == 0 || (index + 1) % 3 == 0 || index == pending.count - 1 {
+                NotificationManager.shared.updateBackupProgress(processed: index + 1, total: pending.count, filename: filename)
             }
 
             let result = await api.uploadFile(fileURL: tempURL, filename: filename, mtimeMs: mtimeMs)
@@ -325,6 +361,7 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
         }
 
         saveBackedUpIDs()
+        NotificationManager.shared.clearBackupProgress()
         let now = Date()
         UserDefaults.standard.set(now.timeIntervalSince1970, forKey: "pv_last_backup")
 

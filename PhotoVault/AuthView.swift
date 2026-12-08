@@ -132,11 +132,8 @@ struct AuthView: View {
             let (ok, msg, _) = await api.testServer(serverInput)
             await MainActor.run {
                 busy = false
-                if ok {
-                    serverConnected = true
-                } else {
-                    errorMsg = msg
-                }
+                if ok { serverConnected = true }
+                else { errorMsg = msg }
             }
         }
     }
