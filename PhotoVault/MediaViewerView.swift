@@ -419,7 +419,7 @@ struct CreateShareSheet: View {
                         Text("7 ngày").tag(7)
                         Text("30 ngày").tag(30)
                     }
-                    SecureField("Mật khẩu bảo vệ (tùy chọn)", text: $password)
+                    PasswordField(title: "Mật khẩu bảo vệ (tùy chọn)", text: $password)
                     Toggle("Cho phép tải ảnh/video gốc", isOn: $allowDownload)
                 }
 

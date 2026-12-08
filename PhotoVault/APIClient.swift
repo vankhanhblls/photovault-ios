@@ -3,7 +3,7 @@ import SwiftUI
 
 final class APIClient: ObservableObject {
     static let shared = APIClient()
-    static let userAgent = "PhotoVault-iOS/5.0"
+    static let userAgent = "PhotoVault-iOS/6.0"
 
     @Published var serverURL: String {
         didSet { UserDefaults.standard.set(serverURL, forKey: "pv_server_url") }
@@ -266,6 +266,22 @@ final class APIClient: ObservableObject {
         } catch {
             return nil
         }
+    }
+
+    func fetchAllServerFilenames() async -> Set<String> {
+        guard let (data, http) = try? await requestData("/api/media?view=all"),
+              http.statusCode == 200,
+              let rows = try? JSONSerialization.jsonObject(with: data) as? [[Any]] else {
+            return []
+        }
+        var names = Set<String>()
+        names.reserveCapacity(rows.count)
+        for row in rows {
+            if row.count > 5, let name = row[5] as? String, !name.isEmpty {
+                names.insert(name.lowercased())
+            }
+        }
+        return names
     }
 
     func fetchStats() async -> StatsInfo? {

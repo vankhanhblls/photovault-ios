@@ -37,7 +37,35 @@ struct BackupView: View {
                         }
                     }
                 }
-                Section {
+                Section("Công cụ thư viện iPhone") {
+                    Button {
+                        Task {
+                            let matched = await backup.syncBackupStatusWithServer()
+                            await MainActor.run {
+                                actionMsg = matched > 0
+                                    ? "Đã đối chiếu thêm \(matched) tệp có sẵn trên máy chủ."
+                                    : "Trạng thái sao lưu đã khớp với máy chủ."
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Label("Đối chiếu trạng thái với máy chủ", systemImage: "arrow.triangle.2.circlepath.icloud")
+                            Spacer()
+                            if backup.isSyncingServerStatus { ProgressView().scaleEffect(0.8) }
+                        }
+                    }
+                    .disabled(backup.isSyncingServerStatus)
+
+                    Button {
+                        Task {
+                            let (_, _, msg) = await backup.freeUpSpace()
+                            await MainActor.run { actionMsg = msg }
+                        }
+                    } label: {
+                        Label("Giải phóng dung lượng iPhone", systemImage: "sparkles.rectangle.stack")
+                    }
+                    .disabled(backup.backedUpTotalCount == 0 || backup.isRunning)
+
                     Button(role: .destructive) { showResetConfirm = true } label: {
                         Label("Đặt lại lịch sử sao lưu", systemImage: "arrow.counterclockwise")
                     }

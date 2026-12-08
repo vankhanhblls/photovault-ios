@@ -31,6 +31,7 @@ struct PhotoVaultApp: App {
                 .onChange(of: scenePhase) { phase in
                     if phase == .background {
                         BackupManager.shared.scheduleBackgroundTask()
+                        AppLockManager.shared.lockIfEnabled()
                     } else if phase == .active {
                         BackupManager.shared.refreshLibraryStats()
                         BackupManager.shared.triggerAutoBackupIfNeeded()

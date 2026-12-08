@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var api = APIClient.shared
     @ObservedObject var notif = NotificationManager.shared
+    @ObservedObject var appLock = AppLockManager.shared
     @AppStorage("pv_theme") private var appTheme: String = "system"
     @State private var showChangePw = false
     @State private var oldPw = ""
@@ -36,12 +37,13 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Giao diện") {
+                Section("Giao diện & Bảo mật") {
                     Picker("Chủ đề", selection: $appTheme) {
                         Text("Theo hệ thống").tag("system")
                         Text("Sáng").tag("light")
                         Text("Tối").tag("dark")
                     }
+                    Toggle("Khóa ứng dụng (Face ID / Touch ID)", isOn: $appLock.isEnabled)
                 }
 
                 if api.currentUser?.has("settings") == true || api.currentUser?.has("users") == true {
@@ -87,7 +89,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Phiên bản")
                         Spacer()
-                        Text("5.0.0 Native").foregroundStyle(.secondary)
+                        Text("6.0.0 Native").foregroundStyle(.secondary)
                     }
                 }
             }
@@ -96,8 +98,8 @@ struct SettingsView: View {
             .sheet(isPresented: $showChangePw) {
                 NavigationStack {
                     Form {
-                        SecureField("Mật khẩu cũ", text: $oldPw)
-                        SecureField("Mật khẩu mới (≥ 6 ký tự)", text: $newPw)
+                        PasswordField(title: "Mật khẩu cũ", text: $oldPw)
+                        PasswordField(title: "Mật khẩu mới (≥ 6 ký tự)", text: $newPw)
                         if let pwMsg { Text(pwMsg).font(.footnote).foregroundStyle(.secondary) }
                         Button("Lưu mật khẩu") {
                             Task {
@@ -263,7 +265,7 @@ struct GoogleConfigView: View {
 
             Section("Cập nhật Google OAuth") {
                 TextField("Client ID", text: $clientId).textInputAutocapitalization(.never).autocorrectionDisabled()
-                SecureField("Client Secret", text: $clientSecret)
+                PasswordField(title: "Client Secret", text: $clientSecret)
                 TextField("Hoặc dán nội dung google_client.json", text: $rawJson, axis: .vertical).lineLimit(3...6)
                 Button("Lưu & mã hóa API") {
                     Task {
@@ -362,7 +364,7 @@ struct UserEditorSheet: View {
                         .disabled(existing != nil)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    SecureField(existing == nil ? "Mật khẩu (≥ 6 ký tự)" : "Mật khẩu mới (bỏ trống nếu giữ)", text: $password)
+                    PasswordField(title: existing == nil ? "Mật khẩu (≥ 6 ký tự)" : "Mật khẩu mới (bỏ trống nếu giữ)", text: $password)
                     Picker("Vai trò", selection: $role) {
                         Text("viewer").tag("viewer")
                         Text("editor").tag("editor")

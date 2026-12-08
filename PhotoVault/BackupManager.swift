@@ -37,6 +37,9 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
     @Published var isWiFiConnected: Bool = true
     @Published var photoAuthStatus: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @Published var recentLogs: [BackupLogItem] = []
+    @Published var currentUploadingID: String? = nil
+    @Published var isSyncingServerStatus: Bool = false
+    @Published var libraryRevision: Int = 0
 
     @Published var autoBackupEnabled: Bool {
         didSet {
@@ -190,6 +193,7 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
         }
         totalLibraryCount = fetchAllAssets().count
         backedUpTotalCount = backedUpIDs.count
+        libraryRevision &+= 1
     }
 
     func resetBackupHistory() {
@@ -198,6 +202,7 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
         backedUpTotalCount = 0
         recentLogs.removeAll()
         statusText = "Đã đặt lại lịch sử sao lưu"
+        libraryRevision &+= 1
     }
 
     func stopBackup() {
@@ -216,6 +221,154 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
     func startManualBackup() {
         guard !isRunning else { return }
         Task { await runBackup(isBackground: false) }
+    }
+
+    func isBackedUp(_ localIdentifier: String) -> Bool {
+        backedUpIDs.contains(localIdentifier)
+    }
+
+    func fetchLibraryAssets(includeVideosOverride: Bool? = nil, newestFirst: Bool = true) -> [PHAsset] {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard status == .authorized || status == .limited else { return [] }
+        let opts = PHFetchOptions()
+        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: !newestFirst)]
+        let incVid = includeVideosOverride ?? true
+        if incVid {
+            opts.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d", PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+        } else {
+            opts.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
+        }
+        let result = PHAsset.fetchAssets(with: opts)
+        var arr: [PHAsset] = []
+        arr.reserveCapacity(result.count)
+        result.enumerateObjects { asset, _, _ in arr.append(asset) }
+        return arr
+    }
+
+    func syncBackupStatusWithServer() async -> Int {
+        if isSyncingServerStatus { return 0 }
+        await MainActor.run { self.isSyncingServerStatus = true }
+        defer {
+            Task { @MainActor in self.isSyncingServerStatus = false }
+        }
+        let serverNames = await APIClient.shared.fetchAllServerFilenames()
+        guard !serverNames.isEmpty else { return 0 }
+        let assets = fetchLibraryAssets(includeVideosOverride: true, newestFirst: false)
+        var matched = 0
+        for asset in assets {
+            if backedUpIDs.contains(asset.localIdentifier) { continue }
+            let resources = PHAssetResource.assetResources(for: asset)
+            let names = resources.map { $0.originalFilename.lowercased() }
+            if names.contains(where: { serverNames.contains($0) }) {
+                backedUpIDs.insert(asset.localIdentifier)
+                matched += 1
+            }
+        }
+        if matched > 0 {
+            saveBackedUpIDs()
+            await MainActor.run {
+                self.backedUpTotalCount = self.backedUpIDs.count
+                self.libraryRevision &+= 1
+                self.statusText = "Đã đối chiếu thêm \(matched) tệp có sẵn trên máy chủ"
+            }
+        }
+        return matched
+    }
+
+    func backupSpecificAssets(_ assets: [PHAsset]) async {
+        guard !assets.isEmpty, !isRunning else { return }
+        let api = APIClient.shared
+        guard !api.serverURL.isEmpty else {
+            await MainActor.run { self.statusText = "Chưa cấu hình máy chủ" }
+            return
+        }
+        cancelRequested = false
+        await MainActor.run {
+            self.isRunning = true
+            self.statusText = "Đang sao lưu \(assets.count) mục đã chọn..."
+            self.processedCount = 0
+            self.totalPending = assets.count
+            self.uploadedCount = 0
+            self.duplicateCount = 0
+            self.errorCount = 0
+            self.currentProgress = 0
+            self.currentFile = ""
+        }
+        await api.checkSession()
+        guard api.currentUser != nil else {
+            await MainActor.run {
+                self.isRunning = false
+                self.statusText = "Cần đăng nhập lại để sao lưu"
+            }
+            return
+        }
+        for (index, asset) in assets.enumerated() {
+            if cancelRequested { break }
+            await MainActor.run { self.currentUploadingID = asset.localIdentifier }
+            guard let (tempURL, filename, mtimeMs) = await exportAsset(asset) else {
+                await MainActor.run {
+                    self.errorCount += 1
+                    self.processedCount = index + 1
+                    self.currentProgress = Double(index + 1) / Double(assets.count)
+                    self.appendLog(filename: "Asset #\(index + 1)", status: "err")
+                }
+                continue
+            }
+            await MainActor.run {
+                self.currentFile = filename
+                self.statusText = "Đang sao lưu \(index + 1)/\(assets.count): \(filename)"
+            }
+            let result = await api.uploadFile(fileURL: tempURL, filename: filename, mtimeMs: mtimeMs)
+            try? FileManager.default.removeItem(at: tempURL)
+            if result == "ok" || result == "dup" || result == "skip" {
+                backedUpIDs.insert(asset.localIdentifier)
+                saveBackedUpIDs()
+            }
+            await MainActor.run {
+                if result == "ok" { self.uploadedCount += 1 }
+                else if result == "dup" { self.duplicateCount += 1 }
+                else if result != "skip" { self.errorCount += 1 }
+                self.processedCount = index + 1
+                self.backedUpTotalCount = self.backedUpIDs.count
+                self.currentProgress = Double(index + 1) / Double(assets.count)
+                self.libraryRevision &+= 1
+                self.appendLog(filename: filename, status: result)
+            }
+        }
+        saveBackedUpIDs()
+        if uploadedCount > 0 { api.notifyDataChanged() }
+        let up = self.uploadedCount
+        let dup = self.duplicateCount
+        let err = self.errorCount
+        await MainActor.run {
+            self.currentUploadingID = nil
+            self.isRunning = false
+            self.currentFile = ""
+            self.statusText = "Hoàn tất (Mới: \(up), Trùng: \(dup), Lỗi: \(err))"
+            self.libraryRevision &+= 1
+        }
+    }
+
+    func freeUpSpace() async -> (Bool, Int, String) {
+        let assets = fetchLibraryAssets(includeVideosOverride: true, newestFirst: false)
+        let toDelete = assets.filter { backedUpIDs.contains($0.localIdentifier) }
+        guard !toDelete.isEmpty else {
+            return (false, 0, "Không có ảnh/video nào đã sao lưu trên máy để dọn.")
+        }
+        return await withCheckedContinuation { continuation in
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetChangeRequest.deleteAssets(toDelete as NSFastEnumeration)
+            }) { success, error in
+                DispatchQueue.main.async {
+                    if success {
+                        self.refreshLibraryStats()
+                        continuation.resume(returning: (true, toDelete.count, "Đã giải phóng \(toDelete.count) ảnh/video đã sao lưu khỏi iPhone."))
+                    } else {
+                        continuation.resume(returning: (false, 0, error?.localizedDescription ?? "Người dùng đã hủy thao tác xóa."))
+                    }
+                }
+            }
+        }
     }
 
     private func loadBackedUpIDs() {
@@ -328,6 +481,8 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
                 break
             }
 
+            await MainActor.run { self.currentUploadingID = asset.localIdentifier }
+
             guard let (tempURL, filename, mtimeMs) = await exportAsset(asset) else {
                 await MainActor.run {
                     self.errorCount += 1
@@ -364,6 +519,7 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
                 self.processedCount = index + 1
                 self.backedUpTotalCount = self.backedUpIDs.count
                 self.currentProgress = Double(index + 1) / Double(pending.count)
+                self.libraryRevision &+= 1
                 self.appendLog(filename: filename, status: result)
             }
         }
@@ -383,9 +539,11 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
         }
 
         await MainActor.run {
+            self.currentUploadingID = nil
             self.lastBackupDate = now
             self.isRunning = false
             self.currentFile = ""
+            self.libraryRevision &+= 1
             if stopped {
                 self.statusText = "Đã dừng (Tải lên: \(up), Trùng: \(dup))"
             } else {

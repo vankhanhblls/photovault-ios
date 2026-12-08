@@ -17,9 +17,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>5.0.0</string>
+    <string>6.0.0</string>
     <key>CFBundleVersion</key>
-    <string>5</string>
+    <string>6</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>BGTaskSchedulerPermittedIdentifiers</key>
@@ -46,6 +46,8 @@
     <string>PhotoVault cần quyền lưu ảnh và video tải về vào thư viện iPhone.</string>
     <key>NSCameraUsageDescription</key>
     <string>PhotoVault cần quyền camera để chụp ảnh và tải lên trực tiếp.</string>
+    <key>NSFaceIDUsageDescription</key>
+    <string>PhotoVault sử dụng Face ID để bảo vệ và mở khóa thư viện ảnh của bạn.</string>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

@@ -100,9 +100,7 @@ struct AuthView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Mật khẩu").font(.caption).foregroundStyle(.secondary)
-                SecureField("Nhập mật khẩu (≥ 6 ký tự)", text: $password)
-                    .padding(12)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+                PasswordField(title: "Nhập mật khẩu (≥ 6 ký tự)", text: $password, styledBox: true)
             }
 
             Button { submitLogin() } label: {
