@@ -19,6 +19,7 @@ struct WebView: UIViewRepresentable {
         config.websiteDataStore = .default()
 
         let webView = WKWebView(frame: .zero, configuration: config)
+        webView.customUserAgent = BackupManager.userAgent
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
@@ -72,6 +73,11 @@ struct WebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             DispatchQueue.main.async {
                 self.parent.isLoading = false
+            }
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+                for cookie in cookies {
+                    HTTPCookieStorage.shared.setCookie(cookie)
+                }
             }
         }
 
@@ -157,6 +163,10 @@ struct WebView: UIViewRepresentable {
 
         func downloadDidFinish(_ download: WKDownload) {
             if let dest = downloadDestination {
+                NotificationManager.shared.send(
+                    title: "Tải tệp hoàn tất",
+                    body: "Đã tải xong \(dest.lastPathComponent)."
+                )
                 DispatchQueue.main.async {
                     self.parent.onDownloadReady(dest)
                 }
