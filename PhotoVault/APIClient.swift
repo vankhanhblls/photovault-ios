@@ -3,7 +3,7 @@ import SwiftUI
 
 final class APIClient: ObservableObject {
     static let shared = APIClient()
-    static let userAgent = "PhotoVault-iOS/7.0"
+    static let userAgent = "PhotoVault-iOS/8.0"
 
     @Published var serverURL: String {
         didSet { UserDefaults.standard.set(serverURL, forKey: "pv_server_url") }
@@ -69,10 +69,10 @@ final class APIClient: ObservableObject {
         let srvLocal = normalizeURL(me.local_url ?? "", defaultScheme: "http")
         let srvDomain = normalizeURL(me.domain_url ?? "", defaultScheme: "https")
         await MainActor.run {
-            if !srvLocal.isEmpty && self.localServerURL.isEmpty {
+            if !srvLocal.isEmpty && self.localServerURL != srvLocal {
                 self.localServerURL = srvLocal
             }
-            if !srvDomain.isEmpty && self.domainServerURL.isEmpty {
+            if !srvDomain.isEmpty && self.domainServerURL != srvDomain {
                 self.domainServerURL = srvDomain
             }
         }
@@ -495,23 +495,48 @@ final class APIClient: ObservableObject {
         return arr
     }
 
-    func createShare(ids: [Int], title: String, days: Int, password: String, allowDownload: Bool) async -> (String?, String?) {
+    func createShare(ids: [Int], title: String, days: Int, password: String, allowDownload: Bool, urlMode: String = "auto") async -> (CreateShareResult?, String?) {
         do {
             let (data, http) = try await requestData("/api/shares", method: "POST", body: [
                 "ids": ids,
                 "title": title,
                 "days": days,
                 "password": password,
-                "allow_download": allowDownload
+                "allow_download": allowDownload,
+                "url_mode": urlMode
             ])
             let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
             if (200...299).contains(http.statusCode), let url = obj["url"] as? String {
-                return (url, nil)
+                let res = CreateShareResult(
+                    url: url,
+                    urlLocal: (obj["url_local"] as? String) ?? "",
+                    urlDomain: (obj["url_domain"] as? String) ?? ""
+                )
+                return (res, nil)
             }
             return (nil, (obj["error"] as? String) ?? "Không tạo được liên kết")
         } catch {
             return (nil, error.localizedDescription)
         }
+    }
+
+    func fetchLargeFiles(minMB: Int = 20, limit: Int = 100) async -> LargeFilesResult? {
+        guard let (data, http) = try? await requestData("/api/large_files?min_mb=\(minMB)&limit=\(limit)"),
+              http.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let rawItems = (obj["items"] as? [[Any]]) ?? []
+        let items = rawItems.compactMap { MediaItem.fromRow($0) }
+        let total = (obj["total"] as? NSNumber)?.intValue ?? items.count
+        let totalSize = (obj["total_size"] as? NSNumber)?.int64Value ?? 0
+        return LargeFilesResult(items: items, total: total, totalSize: totalSize)
+    }
+
+    func fetchSecurityLogs() async -> [String] {
+        guard let (data, http) = try? await requestData("/api/security/logs"),
+              http.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let logs = obj["logs"] as? [String] else { return [] }
+        return logs
     }
 
     func deleteShare(token: String) async {

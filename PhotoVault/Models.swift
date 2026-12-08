@@ -107,6 +107,20 @@ struct ShareLinkItem: Identifiable, Codable {
     let created_at: Double
     let views: Int
     let url: String
+    let url_local: String?
+    let url_domain: String?
+}
+
+struct CreateShareResult {
+    let url: String
+    let urlLocal: String
+    let urlDomain: String
+}
+
+struct LargeFilesResult {
+    let items: [MediaItem]
+    let total: Int
+    let totalSize: Int64
 }
 
 struct UserAccount: Identifiable, Codable {

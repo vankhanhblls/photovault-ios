@@ -402,10 +402,12 @@ struct CreateShareSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
     @State private var days = 7
+    @State private var urlMode = "auto"
     @State private var password = ""
     @State private var allowDownload = true
     @State private var creating = false
-    @State private var createdURL: String?
+    @State private var created: CreateShareResult?
+    @State private var copiedNote: String?
     @State private var errorMsg: String?
 
     var body: some View {
@@ -418,6 +420,11 @@ struct CreateShareSheet: View {
                         Text("1 ngày").tag(1)
                         Text("7 ngày").tag(7)
                         Text("30 ngày").tag(30)
+                    }
+                    Picker("Loại liên kết", selection: $urlMode) {
+                        Text("Tự động").tag("auto")
+                        Text("Theo Tên miền").tag("domain")
+                        Text("Theo IP nội bộ").tag("local")
                     }
                     PasswordField(title: "Mật khẩu bảo vệ (tùy chọn)", text: $password)
                     Toggle("Cho phép tải ảnh/video gốc", isOn: $allowDownload)
@@ -435,11 +442,33 @@ struct CreateShareSheet: View {
 
                 if let errorMsg { Text(errorMsg).foregroundStyle(.red).font(.footnote) }
 
-                if let createdURL {
+                if let res = created {
                     Section("Liên kết đã tạo") {
-                        Text(createdURL).font(.footnote).textSelection(.enabled)
-                        Button { UIPasteboard.general.string = createdURL } label: {
-                            Label("Sao chép liên kết", systemImage: "doc.on.doc")
+                        Text(res.url).font(.footnote).textSelection(.enabled)
+                        Button {
+                            UIPasteboard.general.string = res.url
+                            copiedNote = "Đã sao chép liên kết chính"
+                        } label: {
+                            Label("Sao chép liên kết chính", systemImage: "doc.on.doc")
+                        }
+                        if !res.urlLocal.isEmpty {
+                            Button {
+                                UIPasteboard.general.string = res.urlLocal
+                                copiedNote = "Đã sao chép link IP nội bộ"
+                            } label: {
+                                Label("Sao chép link IP nội bộ (LAN)", systemImage: "wifi")
+                            }
+                        }
+                        if !res.urlDomain.isEmpty {
+                            Button {
+                                UIPasteboard.general.string = res.urlDomain
+                                copiedNote = "Đã sao chép link Tên miền"
+                            } label: {
+                                Label("Sao chép link Tên miền", systemImage: "globe")
+                            }
+                        }
+                        if let copiedNote {
+                            Text(copiedNote).font(.caption).foregroundStyle(.green)
                         }
                     }
                 }
@@ -454,11 +483,12 @@ struct CreateShareSheet: View {
     private func create() {
         creating = true
         errorMsg = nil
+        copiedNote = nil
         Task {
-            let (url, err) = await APIClient.shared.createShare(ids: ids, title: title, days: days, password: password, allowDownload: allowDownload)
+            let (res, err) = await APIClient.shared.createShare(ids: ids, title: title, days: days, password: password, allowDownload: allowDownload, urlMode: urlMode)
             await MainActor.run {
                 creating = false
-                if let url { createdURL = url }
+                if let res { created = res }
                 else { errorMsg = err }
             }
         }

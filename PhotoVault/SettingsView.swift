@@ -68,6 +68,9 @@ struct SettingsView: View {
                             NavigationLink("Cấu hình Google Photos API") {
                                 GoogleConfigView()
                             }
+                            NavigationLink("Nhật ký bảo mật máy chủ") {
+                                SecurityLogsView()
+                            }
                         }
                         if api.currentUser?.has("users") == true {
                             NavigationLink("Quản lý người dùng") {
@@ -102,7 +105,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Phiên bản")
                         Spacer()
-                        Text("7.0.0 Native").foregroundStyle(.secondary)
+                        Text("8.0.0 Native").foregroundStyle(.secondary)
                     }
                 }
             }
@@ -469,6 +472,40 @@ struct UserEditorSheet: View {
                     perms = Set(u.perms)
                 }
             }
+        }
+    }
+}
+
+
+struct SecurityLogsView: View {
+    @State private var logs: [String] = []
+    @State private var loading = false
+
+    var body: some View {
+        List {
+            if loading {
+                ProgressView("Đang tải nhật ký...")
+            } else if logs.isEmpty {
+                Text("Chưa có sự kiện bảo mật nào.").foregroundStyle(.secondary)
+            } else {
+                ForEach(Array(logs.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.system(.caption2, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .navigationTitle("Nhật ký bảo mật")
+        .refreshable { await load() }
+        .task { await load() }
+    }
+
+    private func load() async {
+        loading = true
+        let res = await APIClient.shared.fetchSecurityLogs()
+        await MainActor.run {
+            logs = res
+            loading = false
         }
     }
 }

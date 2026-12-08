@@ -31,6 +31,9 @@ struct ToolsView: View {
                     NavigationLink { DuplicatesView() } label: {
                         Label("Lọc tệp trùng lặp", systemImage: "doc.on.doc")
                     }
+                    NavigationLink { LargeFilesView() } label: {
+                        Label("Tệp dung lượng lớn", systemImage: "externaldrive.badge.timemachine")
+                    }
 
                     if api.currentUser?.has("edit") == true {
                         NavigationLink { SharesListView() } label: {
@@ -224,9 +227,18 @@ struct SharesListView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Text(item.url).font(.caption2).foregroundStyle(.blue).lineLimit(1)
-                        HStack {
-                            Button("Sao chép") { UIPasteboard.general.string = item.url }
-                                .buttonStyle(.bordered).controlSize(.small)
+                        HStack(spacing: 6) {
+                            if let loc = item.url_local, !loc.isEmpty {
+                                Button("Copy IP") { UIPasteboard.general.string = loc }
+                                    .buttonStyle(.bordered).controlSize(.small)
+                            }
+                            if let dom = item.url_domain, !dom.isEmpty {
+                                Button("Copy Domain") { UIPasteboard.general.string = dom }
+                                    .buttonStyle(.borderedProminent).controlSize(.small)
+                            } else {
+                                Button("Sao chép") { UIPasteboard.general.string = item.url }
+                                    .buttonStyle(.bordered).controlSize(.small)
+                            }
                             if let url = URL(string: item.url) {
                                 Link("Mở", destination: url)
                                     .buttonStyle(.bordered).controlSize(.small)
@@ -247,5 +259,97 @@ struct SharesListView: View {
         .navigationTitle("Liên kết chia sẻ")
         .refreshable { shares = await APIClient.shared.fetchShares() }
         .task { shares = await APIClient.shared.fetchShares() }
+    }
+}
+
+
+struct LargeFilesView: View {
+    @State private var minMB: Int = 20
+    @State private var items: [MediaItem] = []
+    @State private var totalSize: Int64 = 0
+    @State private var loading: Bool = false
+    @State private var viewerIndex: Int?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("Ngưỡng dung lượng", selection: $minMB) {
+                Text("≥ 5 MB").tag(5)
+                Text("≥ 20 MB").tag(20)
+                Text("≥ 50 MB").tag(50)
+                Text("≥ 100 MB").tag(100)
+                Text("Top 100").tag(0)
+            }
+            .pickerStyle(.segmented)
+            .padding()
+            .onChange(of: minMB) { _ in Task { await load() } }
+
+            if loading {
+                Spacer()
+                ProgressView("Đang quét tệp dung lượng lớn...")
+                Spacer()
+            } else if items.isEmpty {
+                Spacer()
+                Text("Không có tệp nào đạt mức dung lượng này.").foregroundStyle(.secondary)
+                Spacer()
+            } else {
+                List {
+                    Section("Tổng cộng \(items.count) tệp · \(formatBytes(totalSize))") {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                            Button {
+                                viewerIndex = idx
+                            } label: {
+                                HStack(spacing: 12) {
+                                    AuthImage(
+                                        url: APIClient.shared.thumbURL(id: item.id),
+                                        videoFallbackURL: item.isVideo ? APIClient.shared.fileURL(id: item.id) : nil,
+                                        contentMode: .fill
+                                    )
+                                    .frame(width: 48, height: 48)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.name).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
+                                        Text("\(item.isVideo ? "Video" : "Ảnh") · \(formatBytes(item.size))")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                }
+                            }
+                            .swipeActions(edge: .trailing) {
+                                if APIClient.shared.currentUser?.has("delete") == true {
+                                    Button(role: .destructive) {
+                                        Task {
+                                            _ = await APIClient.shared.mediaAction(ids: [item.id], op: "trash")
+                                            await load()
+                                        }
+                                    } label: { Label("Xóa", systemImage: "trash") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Tệp dung lượng lớn")
+        .fullScreenCover(isPresented: Binding(
+            get: { viewerIndex != nil },
+            set: { if !$0 { viewerIndex = nil } }
+        )) {
+            if let idx = viewerIndex {
+                MediaViewerView(items: $items, currentIndex: idx, isTrashView: false) {
+                    Task { await load() }
+                }
+            }
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        loading = true
+        let res = await APIClient.shared.fetchLargeFiles(minMB: minMB, limit: 100)
+        await MainActor.run {
+            items = res?.items ?? []
+            totalSize = res?.totalSize ?? 0
+            loading = false
+        }
     }
 }
