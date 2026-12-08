@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var api = APIClient.shared
     @ObservedObject var notif = NotificationManager.shared
+    @AppStorage("pv_theme") private var appTheme: String = "system"
     @State private var showChangePw = false
     @State private var oldPw = ""
     @State private var newPw = ""
@@ -32,6 +33,14 @@ struct SettingsView: View {
                         Button("Đăng xuất", role: .destructive) {
                             Task { await api.logout() }
                         }
+                    }
+                }
+
+                Section("Giao diện") {
+                    Picker("Chủ đề", selection: $appTheme) {
+                        Text("Theo hệ thống").tag("system")
+                        Text("Sáng").tag("light")
+                        Text("Tối").tag("dark")
                     }
                 }
 
@@ -78,7 +87,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Phiên bản")
                         Spacer()
-                        Text("4.0.0 Native").foregroundStyle(.secondary)
+                        Text("5.0.0 Native").foregroundStyle(.secondary)
                     }
                 }
             }
@@ -119,18 +128,50 @@ struct ServerStorageView: View {
     @State private var settings: ServerSettingsInfo?
     @State private var drives: [DriveInfo] = []
     @State private var autoScan = true
+    @State private var scanMinutes = 5
     @State private var autoGoogle = false
+    @State private var statusMsg: String?
 
     var body: some View {
         List {
+            if let statusMsg {
+                Text(statusMsg).font(.footnote).foregroundStyle(.blue)
+            }
             if let s = settings {
                 Section("Thư mục lưu trữ chính") {
                     Text(s.storage ?? "").font(.footnote).textSelection(.enabled)
                 }
+
+                Section("Thư mục theo dõi thêm") {
+                    let roots = s.roots ?? []
+                    if roots.isEmpty {
+                        Text("Chưa thêm thư mục ngoài.").font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(roots, id: \.self) { rootPath in
+                            HStack {
+                                Text(rootPath).font(.caption).lineLimit(2)
+                                Spacer()
+                                Button("Bỏ", role: .destructive) {
+                                    Task {
+                                        _ = await APIClient.shared.updateServerSettings(["remove_root": rootPath])
+                                        await reload()
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                }
+
                 Section("Tự động hóa máy chủ") {
                     Toggle("Tự động quét thư mục", isOn: $autoScan)
                         .onChange(of: autoScan) { val in
                             Task { _ = await APIClient.shared.updateServerSettings(["auto_scan": val]) }
+                        }
+                    Stepper("Chu kỳ quét: \(scanMinutes) phút", value: $scanMinutes, in: 1...120)
+                        .onChange(of: scanMinutes) { val in
+                            Task { _ = await APIClient.shared.updateServerSettings(["interval": val * 60]) }
                         }
                     Toggle("Tự động đẩy lên Google Photos", isOn: $autoGoogle)
                         .onChange(of: autoGoogle) { val in
@@ -141,7 +182,7 @@ struct ServerStorageView: View {
 
             Section("Ổ cứng trên máy chủ") {
                 ForEach(drives) { d in
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 6) {
                         Text(d.label).font(.headline)
                         Text(d.path).font(.caption).foregroundStyle(.secondary)
                         let used = max(0, d.total - d.free)
@@ -149,18 +190,43 @@ struct ServerStorageView: View {
                         ProgressView(value: pct)
                         Text("Trống \(formatBytes(d.free)) / \(formatBytes(d.total))")
                             .font(.caption2).foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Button("Đặt lưu chính") {
+                                Task {
+                                    _ = await APIClient.shared.updateServerSettings(["storage": d.path, "scan": true])
+                                    statusMsg = "Đã đặt lưu chính: \(d.path)"
+                                    await reload()
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button("+ Theo dõi") {
+                                Task {
+                                    _ = await APIClient.shared.updateServerSettings(["add_root": d.path, "scan": true])
+                                    statusMsg = "Đã thêm theo dõi: \(d.path)"
+                                    await reload()
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
                     }
                     .padding(.vertical, 4)
                 }
             }
         }
         .navigationTitle("Lưu trữ máy chủ")
-        .task {
-            settings = await APIClient.shared.fetchServerSettings()
-            drives = await APIClient.shared.fetchDrives()
-            autoScan = settings?.auto_scan ?? true
-            autoGoogle = settings?.auto_google ?? false
-        }
+        .refreshable { await reload() }
+        .task { await reload() }
+    }
+
+    private func reload() async {
+        settings = await APIClient.shared.fetchServerSettings()
+        drives = await APIClient.shared.fetchDrives()
+        autoScan = settings?.auto_scan ?? true
+        scanMinutes = max(1, (settings?.interval ?? 300) / 60)
+        autoGoogle = settings?.auto_google ?? false
     }
 }
 
@@ -188,6 +254,10 @@ struct GoogleConfigView: View {
                         Text("Redirect URI").font(.caption).foregroundStyle(.secondary)
                         Text(cfg.redirect_uri).font(.caption2).textSelection(.enabled)
                     }
+                    Button("Sao chép Redirect URI") {
+                        UIPasteboard.general.string = cfg.redirect_uri
+                        msg = "Đã sao chép Redirect URI"
+                    }
                 }
             }
 
@@ -207,6 +277,9 @@ struct GoogleConfigView: View {
 
             if cfg?.configured == true {
                 Section {
+                    if let loginURL = APIClient.shared.googleLoginURL() {
+                        Link("Kết nối tài khoản Google (Safari)", destination: loginURL)
+                    }
                     Button("Xóa cấu hình Google API", role: .destructive) {
                         Task {
                             await APIClient.shared.deleteGoogleConfig()
@@ -223,18 +296,20 @@ struct GoogleConfigView: View {
 
 struct UsersManagementView: View {
     @State private var users: [UserAccount] = []
+    @State private var editingUser: UserAccount?
     @State private var showAdd = false
-    @State private var newName = ""
-    @State private var newPass = ""
-    @State private var newRole = "viewer"
 
     var body: some View {
         List {
             ForEach(users) { user in
                 HStack {
-                    VStack(alignment: .leading) {
-                        Text(user.name).font(.headline)
-                        Text(user.role).font(.caption).foregroundStyle(.secondary)
+                    Button {
+                        editingUser = user
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(user.name).font(.headline).foregroundStyle(.primary)
+                            Text("\(user.role) · \(user.perms.count) quyền").font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
                     if user.name != APIClient.shared.currentUser?.name {
@@ -251,41 +326,102 @@ struct UsersManagementView: View {
         .navigationTitle("Người dùng")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    newName = ""
-                    newPass = ""
-                    newRole = "viewer"
-                    showAdd = true
-                } label: { Image(systemName: "person.badge.plus") }
+                Button { showAdd = true } label: { Image(systemName: "person.badge.plus") }
             }
         }
         .sheet(isPresented: $showAdd) {
-            NavigationStack {
-                Form {
-                    TextField("Tên đăng nhập", text: $newName)
+            UserEditorSheet(existing: nil) {
+                Task { users = await APIClient.shared.fetchUsers() }
+            }
+        }
+        .sheet(item: $editingUser) { user in
+            UserEditorSheet(existing: user) {
+                Task { users = await APIClient.shared.fetchUsers() }
+            }
+        }
+        .task { users = await APIClient.shared.fetchUsers() }
+    }
+}
+
+struct UserEditorSheet: View {
+    let existing: UserAccount?
+    let onSaved: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name = ""
+    @State private var password = ""
+    @State private var role = "viewer"
+    @State private var perms: Set<String> = ["view", "download"]
+    @State private var errMsg: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Thông tin tài khoản") {
+                    TextField("Tên đăng nhập", text: $name)
+                        .disabled(existing != nil)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    SecureField("Mật khẩu (≥ 6 ký tự)", text: $newPass)
-                    Picker("Vai trò", selection: $newRole) {
+                    SecureField(existing == nil ? "Mật khẩu (≥ 6 ký tự)" : "Mật khẩu mới (bỏ trống nếu giữ)", text: $password)
+                    Picker("Vai trò", selection: $role) {
                         Text("viewer").tag("viewer")
                         Text("editor").tag("editor")
                         Text("admin").tag("admin")
                     }
-                    Button("Thêm người dùng") {
-                        Task {
-                            _ = await APIClient.shared.saveUser(name: newName, role: newRole, password: newPass)
-                            users = await APIClient.shared.fetchUsers()
-                            showAdd = false
+                    .onChange(of: role) { newRole in
+                        if let def = defaultRolePermissions[newRole] {
+                            perms = Set(def)
                         }
                     }
-                    .disabled(newName.isEmpty || newPass.count < 6)
                 }
-                .navigationTitle("Thêm người dùng")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Đóng") { showAdd = false } }
+
+                Section("Phân quyền chi tiết") {
+                    ForEach(allPermissionsList, id: \.0) { key, label in
+                        Toggle(label, isOn: Binding(
+                            get: { role == "admin" ? true : perms.contains(key) },
+                            set: { on in
+                                if on { perms.insert(key) } else { perms.remove(key) }
+                            }
+                        ))
+                        .disabled(role == "admin")
+                    }
+                }
+
+                if let errMsg {
+                    Text(errMsg).foregroundStyle(.red).font(.footnote)
+                }
+
+                Button("Lưu người dùng") {
+                    Task {
+                        let (ok, err) = await APIClient.shared.saveUser(
+                            name: name.trimmingCharacters(in: .whitespaces),
+                            role: role,
+                            password: password,
+                            perms: Array(perms)
+                        )
+                        await MainActor.run {
+                            if ok {
+                                onSaved()
+                                dismiss()
+                            } else {
+                                errMsg = err ?? "Lỗi khi lưu"
+                            }
+                        }
+                    }
+                }
+                .disabled(name.isEmpty || (existing == nil && password.count < 6))
+            }
+            .navigationTitle(existing == nil ? "Thêm người dùng" : "Sửa người dùng")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Đóng") { dismiss() } }
+            }
+            .onAppear {
+                if let u = existing {
+                    name = u.name
+                    role = u.role
+                    perms = Set(u.perms)
                 }
             }
         }
-        .task { users = await APIClient.shared.fetchUsers() }
     }
 }

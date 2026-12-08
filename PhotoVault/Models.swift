@@ -140,11 +140,19 @@ struct GoogleConfigInfo: Codable {
     let cipher: String
 }
 
+struct GoogleRecentItem: Identifiable {
+    let id: Int
+    let name: String
+    let status: String
+    let size: Int64
+}
+
 struct ServerStatusInfo {
     let scanRunning: Bool
     let scanMsg: String
     let scanFound: Int
     let scanSeen: Int
+    let scanRemoved: Int
     let gConfigured: Bool
     let gConnected: Bool
     let gRunning: Bool
@@ -153,12 +161,35 @@ struct ServerStatusInfo {
     let gCur: String
     let gSent: Int64
     let gTotal: Int64
+    let gPullDone: Int
+    let gPullTotal: Int
+    let gImpDone: Int
+    let gImpTotal: Int
     let gMsg: String
     let doneCount: Int
+    let uploadingCount: Int
     let pendingCount: Int
     let errorCount: Int
     let noneCount: Int
+    let recent: [GoogleRecentItem]
 }
+
+let allPermissionsList: [(String, String)] = [
+    ("view", "Xem"),
+    ("upload", "Tải lên"),
+    ("edit", "Sửa/Album"),
+    ("delete", "Xóa"),
+    ("download", "Tải về"),
+    ("google", "Google"),
+    ("settings", "Cài đặt"),
+    ("users", "Người dùng")
+]
+
+let defaultRolePermissions: [String: [String]] = [
+    "admin": ["view", "upload", "edit", "delete", "download", "google", "settings", "users"],
+    "editor": ["view", "upload", "edit", "delete", "download"],
+    "viewer": ["view", "download"]
+]
 
 func formatBytes(_ bytes: Int64) -> String {
     let b = Double(bytes)

@@ -3,7 +3,7 @@ import SwiftUI
 
 final class APIClient: ObservableObject {
     static let shared = APIClient()
-    static let userAgent = "PhotoVault-iOS/4.0"
+    static let userAgent = "PhotoVault-iOS/5.0"
 
     @Published var serverURL: String {
         didSet { UserDefaults.standard.set(serverURL, forKey: "pv_server_url") }
@@ -11,6 +11,7 @@ final class APIClient: ObservableObject {
     @Published var currentUser: UserInfo?
     @Published var needSetup: Bool = false
     @Published var isCheckingAuth: Bool = true
+    @Published var dataRevision: Int = 0
 
     var csrfToken: String = ""
     let session: URLSession
@@ -24,6 +25,12 @@ final class APIClient: ObservableObject {
         cfg.timeoutIntervalForRequest = 60
         cfg.timeoutIntervalForResource = 1800
         self.session = URLSession(configuration: cfg)
+    }
+
+    func notifyDataChanged() {
+        DispatchQueue.main.async {
+            self.dataRevision &+= 1
+        }
     }
 
     func normalizeURL(_ raw: String) -> String {
@@ -41,6 +48,10 @@ final class APIClient: ObservableObject {
 
     func fileURL(id: Int, download: Bool = false) -> URL? {
         URL(string: "\(serverURL)/file/\(id)\(download ? "?dl=1" : "")")
+    }
+
+    func googleLoginURL() -> URL? {
+        URL(string: "\(serverURL)/google/login")
     }
 
     func authHeaders(for url: URL) -> [String: String] {
@@ -162,10 +173,11 @@ final class APIClient: ObservableObject {
         _ = await postJSON("/api/logout", body: [:])
         KeychainHelper.delete(account: "password")
         csrfToken = ""
+        ImageCache.shared.clear()
         await MainActor.run { self.currentUser = nil }
     }
 
-    func requestData(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> (Data, HTTPURLResponse) {
+    func requestData(_ path: String, method: String = "GET", body: [String: Any]? = nil, retryOnAuth: Bool = true) async throws -> (Data, HTTPURLResponse) {
         guard let url = URL(string: serverURL + path) else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.httpMethod = method
@@ -178,8 +190,18 @@ final class APIClient: ObservableObject {
         }
         let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        if http.statusCode == 401 {
-            await MainActor.run { self.currentUser = nil }
+        if (http.statusCode == 401 || http.statusCode == 403) && retryOnAuth {
+            if let savedUser = KeychainHelper.load(account: "username"),
+               let savedPass = KeychainHelper.load(account: "password"),
+               !savedUser.isEmpty, !savedPass.isEmpty {
+                let (ok, _) = await login(name: savedUser, password: savedPass, isSetup: false)
+                if ok {
+                    return try await requestData(path, method: method, body: body, retryOnAuth: false)
+                }
+            }
+            if http.statusCode == 401 {
+                await MainActor.run { self.currentUser = nil }
+            }
         }
         return (data, http)
     }
@@ -206,6 +228,8 @@ final class APIClient: ObservableObject {
         cloud: String = "",
         year: String = "",
         month: String = "",
+        fromDate: String = "",
+        toDate: String = "",
         sort: String = "new",
         query: String = "",
         includeMeta: Bool = false
@@ -223,6 +247,8 @@ final class APIClient: ObservableObject {
         if !cloud.isEmpty { qItems.append(URLQueryItem(name: "cloud", value: cloud)) }
         if !year.isEmpty { qItems.append(URLQueryItem(name: "year", value: year)) }
         if !month.isEmpty { qItems.append(URLQueryItem(name: "month", value: month)) }
+        if !fromDate.isEmpty { qItems.append(URLQueryItem(name: "from", value: fromDate)) }
+        if !toDate.isEmpty { qItems.append(URLQueryItem(name: "to", value: toDate)) }
         if !query.isEmpty { qItems.append(URLQueryItem(name: "q", value: query)) }
         if includeMeta { qItems.append(URLQueryItem(name: "include_meta", value: "1")) }
         comps?.queryItems = qItems
@@ -256,11 +282,15 @@ final class APIClient: ObservableObject {
     }
 
     func updateMeta(id: Int, name: String, note: String) async -> (Bool, String?) {
-        await postJSON("/api/media/\(id)/meta", body: ["name": name, "note": note])
+        let res = await postJSON("/api/media/\(id)/meta", body: ["name": name, "note": note])
+        if res.0 { notifyDataChanged() }
+        return res
     }
 
     func mediaAction(ids: [Int], op: String) async -> (Bool, String?) {
-        await postJSON("/api/action", body: ["ids": ids, "op": op])
+        let res = await postJSON("/api/action", body: ["ids": ids, "op": op])
+        if res.0 { notifyDataChanged() }
+        return res
     }
 
     func downloadZip(ids: [Int]) async -> URL? {
@@ -289,24 +319,32 @@ final class APIClient: ObservableObject {
     }
 
     func createAlbum(name: String) async -> (Bool, String?) {
-        await postJSON("/api/albums", body: ["name": name])
+        let res = await postJSON("/api/albums", body: ["name": name])
+        if res.0 { notifyDataChanged() }
+        return res
     }
 
     func renameAlbum(id: Int, name: String) async -> (Bool, String?) {
-        await postJSON("/api/albums/\(id)", body: ["name": name], method: "PATCH")
+        let res = await postJSON("/api/albums/\(id)", body: ["name": name], method: "PATCH")
+        if res.0 { notifyDataChanged() }
+        return res
     }
 
     func deleteAlbum(id: Int) async -> (Bool, String?) {
         do {
             let (_, http) = try await requestData("/api/albums/\(id)", method: "DELETE")
-            return ((200...299).contains(http.statusCode), nil)
+            let ok = (200...299).contains(http.statusCode)
+            if ok { notifyDataChanged() }
+            return (ok, nil)
         } catch {
             return (false, error.localizedDescription)
         }
     }
 
     func updateAlbumMedia(albumId: Int, ids: [Int], op: String) async -> (Bool, String?) {
-        await postJSON("/api/albums/\(albumId)", body: ["ids": ids, "op": op])
+        let res = await postJSON("/api/albums/\(albumId)", body: ["ids": ids, "op": op])
+        if res.0 { notifyDataChanged() }
+        return res
     }
 
     func fetchDuplicates(mode: String) async -> DuplicateResult? {
@@ -364,11 +402,21 @@ final class APIClient: ObservableObject {
         let scan = (obj["scan"] as? [String: Any]) ?? [:]
         let g = (obj["g"] as? [String: Any]) ?? [:]
         let cnt = (obj["counts"] as? [String: NSNumber]) ?? [:]
+        let rawRec = (obj["recent"] as? [[Any]]) ?? []
+        let recItems: [GoogleRecentItem] = rawRec.compactMap { arr in
+            guard arr.count >= 4,
+                  let id = (arr[0] as? NSNumber)?.intValue,
+                  let name = arr[1] as? String,
+                  let st = arr[2] as? String else { return nil }
+            let sz = (arr[3] as? NSNumber)?.int64Value ?? 0
+            return GoogleRecentItem(id: id, name: name, status: st, size: sz)
+        }
         return ServerStatusInfo(
             scanRunning: (scan["running"] as? Bool) ?? false,
             scanMsg: (scan["msg"] as? String) ?? "",
             scanFound: (scan["found"] as? NSNumber)?.intValue ?? 0,
             scanSeen: (scan["seen"] as? NSNumber)?.intValue ?? 0,
+            scanRemoved: (scan["removed"] as? NSNumber)?.intValue ?? 0,
             gConfigured: (g["configured"] as? Bool) ?? false,
             gConnected: (g["connected"] as? Bool) ?? false,
             gRunning: (g["running"] as? Bool) ?? false,
@@ -377,11 +425,17 @@ final class APIClient: ObservableObject {
             gCur: (g["cur"] as? String) ?? "",
             gSent: (g["sent"] as? NSNumber)?.int64Value ?? 0,
             gTotal: (g["total"] as? NSNumber)?.int64Value ?? 0,
+            gPullDone: (g["pull_done"] as? NSNumber)?.intValue ?? 0,
+            gPullTotal: (g["pull_total"] as? NSNumber)?.intValue ?? 0,
+            gImpDone: (g["imp_done"] as? NSNumber)?.intValue ?? 0,
+            gImpTotal: (g["imp_total"] as? NSNumber)?.intValue ?? 0,
             gMsg: (g["msg"] as? String) ?? "",
             doneCount: cnt["done"]?.intValue ?? 0,
-            pendingCount: (cnt["pending"]?.intValue ?? 0) + (cnt["uploading"]?.intValue ?? 0),
+            uploadingCount: cnt["uploading"]?.intValue ?? 0,
+            pendingCount: cnt["pending"]?.intValue ?? 0,
             errorCount: cnt["error"]?.intValue ?? 0,
-            noneCount: cnt["none"]?.intValue ?? 0
+            noneCount: cnt["none"]?.intValue ?? 0,
+            recent: recItems
         )
     }
 
@@ -413,6 +467,39 @@ final class APIClient: ObservableObject {
         _ = try? await requestData("/api/google/config", method: "DELETE")
     }
 
+    func googleLogout() async -> (Bool, String?) {
+        await postJSON("/google/logout", body: [:])
+    }
+
+    func googlePickerStart() async -> (String?, String?) {
+        do {
+            let (data, http) = try await requestData("/api/google/picker/start", method: "POST", body: [:])
+            let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            if (200...299).contains(http.statusCode), let uri = obj["uri"] as? String {
+                return (uri, nil)
+            }
+            return (nil, (obj["error"] as? String) ?? "Không mở được Google Picker")
+        } catch {
+            return (nil, error.localizedDescription)
+        }
+    }
+
+    func googlePickerImport() async -> (Bool, String) {
+        do {
+            let (data, http) = try await requestData("/api/google/picker/import", method: "POST", body: [:])
+            let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            if (obj["waiting"] as? Bool) == true {
+                return (false, "Bạn chưa chọn xong ảnh trên Google Photos")
+            }
+            if (200...299).contains(http.statusCode) {
+                return (true, "Đang nhập ảnh đã chọn (tự kiểm tra trùng)...")
+            }
+            return (false, (obj["error"] as? String) ?? "Lỗi nhập ảnh")
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
     func triggerScan(prune: Bool = false) async -> (Bool, String?) {
         await postJSON("/api/settings", body: ["scan": true, "prune": prune])
     }
@@ -438,8 +525,10 @@ final class APIClient: ObservableObject {
         return arr
     }
 
-    func saveUser(name: String, role: String, password: String) async -> (Bool, String?) {
-        await postJSON("/api/users", body: ["name": name, "role": role, "password": password])
+    func saveUser(name: String, role: String, password: String, perms: [String]? = nil) async -> (Bool, String?) {
+        var body: [String: Any] = ["name": name, "role": role, "password": password]
+        if let perms { body["perms"] = perms }
+        return await postJSON("/api/users", body: body)
     }
 
     func deleteUser(name: String) async -> (Bool, String?) {
@@ -469,7 +558,7 @@ final class APIClient: ObservableObject {
         }
     }
 
-    func uploadFile(fileURL: URL, filename: String, mtimeMs: Int64) async -> String {
+    func uploadFile(fileURL: URL, filename: String, mtimeMs: Int64, retryOnAuth: Bool = true) async -> String {
         guard let url = URL(string: serverURL + "/api/upload") else { return "err" }
         let boundary = "Boundary-" + UUID().uuidString
         let bodyFile = FileManager.default.temporaryDirectory.appendingPathComponent("up_" + UUID().uuidString + ".body")
@@ -519,7 +608,18 @@ final class APIClient: ObservableObject {
             }
 
             let (data, resp) = try await session.upload(for: req, fromFile: bodyFile)
-            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return "err" }
+            guard let http = resp as? HTTPURLResponse else { return "err" }
+            if (http.statusCode == 401 || http.statusCode == 403) && retryOnAuth {
+                if let savedUser = KeychainHelper.load(account: "username"),
+                   let savedPass = KeychainHelper.load(account: "password"),
+                   !savedUser.isEmpty, !savedPass.isEmpty {
+                    let (ok, _) = await login(name: savedUser, password: savedPass, isSetup: false)
+                    if ok {
+                        return await uploadFile(fileURL: fileURL, filename: filename, mtimeMs: mtimeMs, retryOnAuth: false)
+                    }
+                }
+            }
+            guard (200...299).contains(http.statusCode) else { return "err" }
             if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let arr = obj["res"] as? [String],
                let first = arr.first {

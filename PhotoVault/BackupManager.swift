@@ -53,7 +53,10 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
     }
 
     @Published var includeVideos: Bool {
-        didSet { UserDefaults.standard.set(includeVideos, forKey: "pv_include_videos") }
+        didSet {
+            UserDefaults.standard.set(includeVideos, forKey: "pv_include_videos")
+            refreshLibraryStats()
+        }
     }
 
     @Published var notifyEnabled: Bool {
@@ -120,8 +123,13 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
 
     private func startNetworkMonitor() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
+            let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
             DispatchQueue.main.async {
-                self?.isWiFiConnected = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+                let wasOff = self?.isWiFiConnected == false
+                self?.isWiFiConnected = wifi
+                if wasOff && wifi {
+                    self?.triggerAutoBackupIfNeeded()
+                }
             }
         }
         pathMonitor.start(queue: monitorQueue)
@@ -369,6 +377,10 @@ final class BackupManager: NSObject, ObservableObject, PHPhotoLibraryChangeObser
         let dup = self.duplicateCount
         let err = self.errorCount
         let stopped = self.cancelRequested
+
+        if up > 0 {
+            api.notifyDataChanged()
+        }
 
         await MainActor.run {
             self.lastBackupDate = now

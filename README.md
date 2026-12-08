@@ -1,3 +1,3 @@
-# PhotoVault iOS v4.0 (100% Native SwiftUI)
+# PhotoVault iOS v5.0 (100% Native SwiftUI)
 
-Ứng dụng iPhone Native đầy đủ tính năng, đồng bộ 100% với máy chủ PhotoVault (`app.py`).
+Ứng dụng iPhone Native hoàn chỉnh, đồng bộ toàn bộ tính năng với máy chủ PhotoVault (`app.py`).

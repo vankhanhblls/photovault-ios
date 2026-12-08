@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct AlbumsView: View {
+    @ObservedObject var api = APIClient.shared
     @State private var albums: [AlbumItem] = []
     @State private var showCreate = false
     @State private var newName = ""
@@ -26,41 +27,7 @@ struct AlbumsView: View {
                 } else {
                     LazyVGrid(columns: columns, spacing: 16) {
                         ForEach(albums) { album in
-                            NavigationLink {
-                                GalleryView(viewMode: "album", albumId: album.id, title: album.name)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    ZStack {
-                                        Color(.secondarySystemBackground)
-                                        if let cover = album.cover {
-                                            AuthImage(url: APIClient.shared.thumbURL(id: cover), contentMode: .fill)
-                                        } else {
-                                            Image(systemName: "photo.on.rectangle")
-                                                .font(.largeTitle)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    .aspectRatio(1, contentMode: .fit)
-                                    .clipShape(RoundedRectangle(cornerRadius: 14))
-
-                                    Text(album.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
-                                    Text("\(album.n) mục").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            .contextMenu {
-                                if APIClient.shared.currentUser?.has("edit") == true {
-                                    Button {
-                                        renamingAlbum = album
-                                        renameText = album.name
-                                    } label: { Label("Đổi tên", systemImage: "pencil") }
-                                    Button(role: .destructive) {
-                                        Task {
-                                            _ = await APIClient.shared.deleteAlbum(id: album.id)
-                                            await reload()
-                                        }
-                                    } label: { Label("Xóa album", systemImage: "trash") }
-                                }
-                            }
+                            albumCard(album)
                         }
                     }
                     .padding()
@@ -68,8 +35,9 @@ struct AlbumsView: View {
             }
             .navigationTitle("Album")
             .refreshable { await reload() }
+            .onChange(of: api.dataRevision) { _ in Task { await reload() } }
             .toolbar {
-                if APIClient.shared.currentUser?.has("edit") == true {
+                if api.currentUser?.has("edit") == true {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { newName = ""; showCreate = true } label: { Image(systemName: "plus") }
                     }
@@ -82,10 +50,7 @@ struct AlbumsView: View {
                     Task { _ = await APIClient.shared.createAlbum(name: newName); await reload() }
                 }
             }
-            .alert("Đổi tên album", isPresented: Binding(
-                get: { renamingAlbum != nil },
-                set: { if !$0 { renamingAlbum = nil } }
-            )) {
+            .alert("Đổi tên album", isPresented: renameBinding) {
                 TextField("Tên mới", text: $renameText)
                 Button("Hủy", role: .cancel) {}
                 Button("Lưu") {
@@ -95,6 +60,51 @@ struct AlbumsView: View {
                 }
             }
             .task { await reload() }
+        }
+    }
+
+    private var renameBinding: Binding<Bool> {
+        Binding(
+            get: { renamingAlbum != nil },
+            set: { if !$0 { renamingAlbum = nil } }
+        )
+    }
+
+    private func albumCard(_ album: AlbumItem) -> some View {
+        NavigationLink {
+            GalleryView(viewMode: "album", albumId: album.id, title: album.name)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack {
+                    Color(.secondarySystemBackground)
+                    if let cover = album.cover {
+                        AuthImage(url: APIClient.shared.thumbURL(id: cover), contentMode: .fill)
+                    } else {
+                        Image(systemName: "photo.on.rectangle")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .aspectRatio(1, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+
+                Text(album.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                Text("\(album.n) mục").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .contextMenu {
+            if api.currentUser?.has("edit") == true {
+                Button {
+                    renamingAlbum = album
+                    renameText = album.name
+                } label: { Label("Đổi tên", systemImage: "pencil") }
+                Button(role: .destructive) {
+                    Task {
+                        _ = await APIClient.shared.deleteAlbum(id: album.id)
+                        await reload()
+                    }
+                } label: { Label("Xóa album", systemImage: "trash") }
+            }
         }
     }
 

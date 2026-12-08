@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import AVFoundation
 
 struct ShareSheet: UIViewControllerRepresentable {
     let items: [Any]
@@ -36,6 +37,7 @@ struct ZoomableImageView: View {
 
 struct AuthVideoPlayerView: View {
     let url: URL
+    let isActive: Bool
     @State private var player: AVPlayer?
 
     var body: some View {
@@ -47,17 +49,45 @@ struct AuthVideoPlayerView: View {
             }
         }
         .onAppear {
-            let headers = APIClient.shared.authHeaders(for: url)
-            let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-            let item = AVPlayerItem(asset: asset)
-            let p = AVPlayer(playerItem: item)
-            self.player = p
-            p.play()
+            configureAudioSession()
+            setupAndPlayIfNeeded()
+        }
+        .onChange(of: isActive) { active in
+            if active {
+                configureAudioSession()
+                setupAndPlayIfNeeded()
+            } else {
+                player?.pause()
+            }
         }
         .onDisappear {
             player?.pause()
             player = nil
         }
+    }
+
+    private func configureAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback, options: [])
+        try? session.setActive(true)
+    }
+
+    private func setupAndPlayIfNeeded() {
+        guard isActive else { return }
+        if let player {
+            player.isMuted = false
+            player.volume = 1.0
+            player.play()
+            return
+        }
+        let headers = APIClient.shared.authHeaders(for: url)
+        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let item = AVPlayerItem(asset: asset)
+        let p = AVPlayer(playerItem: item)
+        p.isMuted = false
+        p.volume = 1.0
+        self.player = p
+        p.play()
     }
 }
 
@@ -66,6 +96,7 @@ struct MediaViewerView: View {
     @State var currentIndex: Int
     let isTrashView: Bool
     let onChanged: () -> Void
+    var onNearEnd: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var showInfo = false
@@ -73,6 +104,8 @@ struct MediaViewerView: View {
     @State private var shareFileURL: URL?
     @State private var downloading = false
     @State private var toastMsg: String?
+    @State private var slideshowRunning = false
+    @State private var slideshowTask: Task<Void, Never>?
 
     private var currentItem: MediaItem? {
         guard currentIndex >= 0 && currentIndex < items.count else { return nil }
@@ -83,87 +116,29 @@ struct MediaViewerView: View {
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
-
-                if !items.isEmpty {
-                    TabView(selection: $currentIndex) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                            Group {
-                                if item.isVideo, let url = APIClient.shared.fileURL(id: item.id) {
-                                    AuthVideoPlayerView(url: url)
-                                } else {
-                                    ZoomableImageView(url: APIClient.shared.fileURL(id: item.id))
-                                }
-                            }
-                            .tag(idx)
-                        }
-                    }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
-                }
-
-                if let toastMsg {
-                    VStack {
-                        Spacer()
-                        Text(toastMsg)
-                            .font(.footnote.weight(.medium))
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .padding(.bottom, 70)
-                    }
-                }
+                pagerContent
+                toastOverlay
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbarBackground(Color.black.opacity(0.6), for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
+            .toolbar { viewerToolbar }
+            .onChange(of: currentIndex) { idx in
+                if idx >= items.count - 5 {
+                    onNearEnd?()
                 }
-                ToolbarItem(placement: .principal) {
-                    Text(currentItem?.name ?? "").font(.footnote).lineLimit(1)
-                }
-                ToolbarItemGroup(placement: .bottomBar) {
-                    if let item = currentItem {
-                        if APIClient.shared.currentUser?.has("edit") == true {
-                            Button { toggleFav(item) } label: {
-                                Image(systemName: item.fav ? "star.fill" : "star")
-                                    .foregroundStyle(item.fav ? .yellow : .white)
-                            }
-                            Spacer()
-                            Button { showShareLink = true } label: {
-                                Image(systemName: "link.badge.plus")
-                            }
-                            Spacer()
-                        }
-
-                        if APIClient.shared.currentUser?.has("download") == true {
-                            Button { downloadCurrent(item) } label: {
-                                if downloading { ProgressView().tint(.white) }
-                                else { Image(systemName: "square.and.arrow.down") }
-                            }
-                            Spacer()
-                        }
-
-                        Button { showInfo = true } label: {
-                            Image(systemName: "info.circle")
-                        }
-
-                        if APIClient.shared.currentUser?.has("delete") == true {
-                            Spacer()
-                            Button(role: .destructive) { trashOrRestore(item) } label: {
-                                Image(systemName: isTrashView ? "arrow.uturn.backward" : "trash")
-                                    .foregroundStyle(isTrashView ? .green : .red)
-                            }
-                        }
-                    }
-                }
+            }
+            .onDisappear {
+                stopSlideshow()
             }
             .sheet(isPresented: $showInfo) {
                 if let item = currentItem {
                     MediaInfoSheet(item: item) { newName, newNote in
-                        items[currentIndex].name = newName
-                        items[currentIndex].note = newNote
+                        if currentIndex < items.count {
+                            items[currentIndex].name = newName
+                            items[currentIndex].note = newNote
+                        }
                         onChanged()
                     }
                 }
@@ -171,13 +146,130 @@ struct MediaViewerView: View {
             .sheet(isPresented: $showShareLink) {
                 if let item = currentItem { CreateShareSheet(ids: [item.id]) }
             }
-            .sheet(item: Binding(
-                get: { shareFileURL.map { IdentifiableURL(url: $0) } },
-                set: { shareFileURL = $0?.url }
-            )) { item in
+            .sheet(item: shareFileBinding) { item in
                 ShareSheet(items: [item.url])
             }
         }
+    }
+
+    private var shareFileBinding: Binding<IdentifiableURL?> {
+        Binding(
+            get: { shareFileURL.map { IdentifiableURL(url: $0) } },
+            set: { shareFileURL = $0?.url }
+        )
+    }
+
+    @ViewBuilder
+    private var pagerContent: some View {
+        if !items.isEmpty {
+            TabView(selection: $currentIndex) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                    Group {
+                        if item.isVideo, let url = APIClient.shared.fileURL(id: item.id) {
+                            AuthVideoPlayerView(url: url, isActive: currentIndex == idx)
+                        } else {
+                            ZoomableImageView(url: APIClient.shared.fileURL(id: item.id))
+                        }
+                    }
+                    .tag(idx)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+        }
+    }
+
+    @ViewBuilder
+    private var toastOverlay: some View {
+        if let toastMsg {
+            VStack {
+                Spacer()
+                Text(toastMsg)
+                    .font(.footnote.weight(.medium))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.bottom, 70)
+            }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var viewerToolbar: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button { dismiss() } label: { Image(systemName: "xmark") }
+        }
+        ToolbarItem(placement: .principal) {
+            Text(currentItem?.name ?? "").font(.footnote).lineLimit(1)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                toggleSlideshow()
+            } label: {
+                Image(systemName: slideshowRunning ? "pause.circle.fill" : "play.circle")
+            }
+        }
+        ToolbarItemGroup(placement: .bottomBar) {
+            if let item = currentItem {
+                if APIClient.shared.currentUser?.has("edit") == true {
+                    Button { toggleFav(item) } label: {
+                        Image(systemName: item.fav ? "star.fill" : "star")
+                            .foregroundStyle(item.fav ? .yellow : .white)
+                    }
+                    Spacer()
+                    Button { showShareLink = true } label: {
+                        Image(systemName: "link.badge.plus")
+                    }
+                    Spacer()
+                }
+
+                if APIClient.shared.currentUser?.has("download") == true {
+                    Button { downloadCurrent(item) } label: {
+                        if downloading { ProgressView().tint(.white) }
+                        else { Image(systemName: "square.and.arrow.down") }
+                    }
+                    Spacer()
+                }
+
+                Button { showInfo = true } label: {
+                    Image(systemName: "info.circle")
+                }
+
+                if APIClient.shared.currentUser?.has("delete") == true {
+                    Spacer()
+                    Button(role: .destructive) { trashOrRestore(item) } label: {
+                        Image(systemName: isTrashView ? "arrow.uturn.backward" : "trash")
+                            .foregroundStyle(isTrashView ? .green : .red)
+                    }
+                }
+            }
+        }
+    }
+
+    private func toggleSlideshow() {
+        if slideshowRunning {
+            stopSlideshow()
+        } else {
+            slideshowRunning = true
+            slideshowTask = Task {
+                while !Task.isCancelled && slideshowRunning {
+                    try? await Task.sleep(nanoseconds: 3_500_000_000)
+                    if Task.isCancelled || !slideshowRunning { break }
+                    await MainActor.run {
+                        if currentIndex + 1 < items.count {
+                            withAnimation { currentIndex += 1 }
+                        } else {
+                            stopSlideshow()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func stopSlideshow() {
+        slideshowRunning = false
+        slideshowTask?.cancel()
+        slideshowTask = nil
     }
 
     private func showToast(_ text: String) {
@@ -193,7 +285,9 @@ struct MediaViewerView: View {
             let (ok, _) = await APIClient.shared.mediaAction(ids: [item.id], op: op)
             if ok {
                 await MainActor.run {
-                    items[currentIndex].fav.toggle()
+                    if currentIndex < items.count {
+                        items[currentIndex].fav.toggle()
+                    }
                     onChanged()
                 }
             }
@@ -222,7 +316,9 @@ struct MediaViewerView: View {
             let (ok, _) = await APIClient.shared.mediaAction(ids: [item.id], op: op)
             if ok {
                 await MainActor.run {
-                    items.remove(at: currentIndex)
+                    if currentIndex < items.count {
+                        items.remove(at: currentIndex)
+                    }
                     onChanged()
                     if items.isEmpty { dismiss() }
                     else if currentIndex >= items.count { currentIndex = items.count - 1 }

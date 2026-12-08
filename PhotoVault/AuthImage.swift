@@ -18,6 +18,10 @@ final class ImageCache {
     func set(_ img: UIImage, for key: String) {
         cache.setObject(img, forKey: key as NSString)
     }
+
+    func clear() {
+        cache.removeAllObjects()
+    }
 }
 
 struct AuthImage: View {

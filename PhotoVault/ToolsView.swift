@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ToolsView: View {
+    @ObservedObject var api = APIClient.shared
     @State private var stats: StatsInfo?
 
     var body: some View {
@@ -31,7 +32,7 @@ struct ToolsView: View {
                         Label("Lọc tệp trùng lặp", systemImage: "doc.on.doc")
                     }
 
-                    if APIClient.shared.currentUser?.has("edit") == true {
+                    if api.currentUser?.has("edit") == true {
                         NavigationLink { SharesListView() } label: {
                             Label("Liên kết chia sẻ", systemImage: "link")
                         }
@@ -44,6 +45,11 @@ struct ToolsView: View {
                             Text("Tổng số tệp")
                             Spacer()
                             Text("\(stats.total) (\(formatBytes(stats.total_size)))").foregroundStyle(.secondary)
+                        }
+                        HStack {
+                            Text("Ảnh / Video")
+                            Spacer()
+                            Text("\(stats.images) ảnh · \(stats.videos) video").foregroundStyle(.secondary)
                         }
                         if stats.disk_total > 0 {
                             let pct = Double(stats.disk_used) / Double(stats.disk_total)
@@ -66,6 +72,9 @@ struct ToolsView: View {
             }
             .navigationTitle("Tiện ích")
             .refreshable { stats = await APIClient.shared.fetchStats() }
+            .onChange(of: api.dataRevision) { _ in
+                Task { stats = await APIClient.shared.fetchStats() }
+            }
             .task { stats = await APIClient.shared.fetchStats() }
         }
     }
@@ -74,7 +83,10 @@ struct ToolsView: View {
 struct DuplicatesView: View {
     @State private var mode = "name"
     @State private var result: DuplicateResult?
+    @State private var flatItems: [MediaItem] = []
+    @State private var viewerIndex: Int?
     @State private var loading = false
+    @State private var showConfirmDelete = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -99,7 +111,7 @@ struct DuplicatesView: View {
                             Text("\(res.totalGroups) nhóm · \(res.totalItems) tệp").font(.subheadline)
                             Spacer()
                             if APIClient.shared.currentUser?.has("delete") == true {
-                                Button("Xóa bản thừa", role: .destructive) { deleteExtras(res) }
+                                Button("Xóa bản thừa", role: .destructive) { showConfirmDelete = true }
                                     .buttonStyle(.bordered)
                             }
                         }
@@ -108,26 +120,32 @@ struct DuplicatesView: View {
                     ForEach(res.groups) { group in
                         Section(group.label) {
                             ForEach(Array(group.items.enumerated()), id: \.element.id) { idx, item in
-                                HStack(spacing: 12) {
-                                    AuthImage(
-                                        url: APIClient.shared.thumbURL(id: item.id),
-                                        videoFallbackURL: item.isVideo ? APIClient.shared.fileURL(id: item.id) : nil,
-                                        contentMode: .fill
-                                    )
-                                    .frame(width: 48, height: 48)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                                    VStack(alignment: .leading) {
-                                        Text(item.name).font(.subheadline).lineLimit(1)
-                                        Text(formatBytes(item.size)).font(.caption).foregroundStyle(.secondary)
+                                Button {
+                                    if let fIdx = flatItems.firstIndex(where: { $0.id == item.id }) {
+                                        viewerIndex = fIdx
                                     }
-                                    Spacer()
-                                    if idx == 0 {
-                                        Text("Gốc")
-                                            .font(.caption2.weight(.semibold))
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3)
-                                            .background(Color.green.opacity(0.15), in: Capsule())
-                                            .foregroundStyle(.green)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        AuthImage(
+                                            url: APIClient.shared.thumbURL(id: item.id),
+                                            videoFallbackURL: item.isVideo ? APIClient.shared.fileURL(id: item.id) : nil,
+                                            contentMode: .fill
+                                        )
+                                        .frame(width: 48, height: 48)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        VStack(alignment: .leading) {
+                                            Text(item.name).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
+                                            Text(formatBytes(item.size)).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if idx == 0 {
+                                            Text("Gốc")
+                                                .font(.caption2.weight(.semibold))
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3)
+                                                .background(Color.green.opacity(0.15), in: Capsule())
+                                                .foregroundStyle(.green)
+                                        }
                                     }
                                 }
                             }
@@ -141,13 +159,35 @@ struct DuplicatesView: View {
             }
         }
         .navigationTitle("Lọc tệp trùng")
+        .alert("Chuyển tất cả bản trùng thừa vào thùng rác?", isPresented: $showConfirmDelete) {
+            Button("Hủy", role: .cancel) {}
+            Button("Xóa bản thừa", role: .destructive) {
+                if let res = result { deleteExtras(res) }
+            }
+        } message: {
+            Text("Mỗi nhóm trùng sẽ giữ lại 1 bản gốc cũ nhất.")
+        }
+        .fullScreenCover(isPresented: Binding(
+            get: { viewerIndex != nil },
+            set: { if !$0 { viewerIndex = nil } }
+        )) {
+            if let idx = viewerIndex {
+                MediaViewerView(items: $flatItems, currentIndex: idx, isTrashView: false) {
+                    Task { await load() }
+                }
+            }
+        }
         .task { await load() }
     }
 
     private func load() async {
         loading = true
-        result = await APIClient.shared.fetchDuplicates(mode: mode)
-        loading = false
+        let res = await APIClient.shared.fetchDuplicates(mode: mode)
+        await MainActor.run {
+            result = res
+            flatItems = res?.groups.flatMap { $0.items } ?? []
+            loading = false
+        }
     }
 
     private func deleteExtras(_ res: DuplicateResult) {
@@ -180,11 +220,17 @@ struct SharesListView: View {
                                 .background((item.expired ? Color.red : Color.green).opacity(0.15), in: Capsule())
                                 .foregroundStyle(item.expired ? .red : .green)
                         }
-                        Text("\(item.count) mục · \(item.views) lượt xem").font(.caption).foregroundStyle(.secondary)
+                        Text("\(item.count) mục · \(item.views) lượt xem\(item.has_password ? " · 🔒 Có mật khẩu" : "")")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         Text(item.url).font(.caption2).foregroundStyle(.blue).lineLimit(1)
                         HStack {
                             Button("Sao chép") { UIPasteboard.general.string = item.url }
                                 .buttonStyle(.bordered).controlSize(.small)
+                            if let url = URL(string: item.url) {
+                                Link("Mở", destination: url)
+                                    .buttonStyle(.bordered).controlSize(.small)
+                            }
                             Button("Thu hồi", role: .destructive) {
                                 Task {
                                     await APIClient.shared.deleteShare(token: item.token)
