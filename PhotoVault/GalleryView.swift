@@ -56,234 +56,287 @@ struct GalleryView: View {
     }
 
     var body: some View {
+        mainContent
+            .navigationTitle(selectMode ? "\(selectedIDs.count) đã chọn" : title)
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $searchText, prompt: "Tìm tên tệp, ghi chú...")
+            .onChange(of: searchText) { _ in
+                Task { await load(reset: true) }
+            }
+            .toolbar { toolbarContent }
+            .alert("Dọn sạch thùng rác?", isPresented: $showEmptyTrashConfirm) {
+                Button("Hủy", role: .cancel) {}
+                Button("Xóa vĩnh viễn", role: .destructive) {
+                    Task {
+                        _ = await APIClient.shared.mediaAction(ids: [], op: "empty")
+                        await load(reset: true)
+                    }
+                }
+            } message: {
+                Text("Toàn bộ tệp trong thùng rác sẽ bị xóa vĩnh viễn khỏi ổ đĩa máy chủ.")
+            }
+            .onChange(of: pickerItems) { newItems in
+                if !newItems.isEmpty {
+                    Task { await uploadPickedItems(newItems) }
+                }
+            }
+            .fullScreenCover(isPresented: viewerPresentedBinding) {
+                if let idx = viewerIndex {
+                    MediaViewerView(items: $items, currentIndex: idx, isTrashView: viewMode == "trash") {
+                        Task { await load(reset: true) }
+                    }
+                }
+            }
+            .sheet(isPresented: $showFilterSheet) { filterSheetView }
+            .sheet(item: albumPickerBinding) { box in
+                AlbumPickerSheet(ids: box.ids) {
+                    selectMode = false
+                    selectedIDs.removeAll()
+                }
+            }
+            .sheet(item: shareLinkBinding) { box in
+                CreateShareSheet(ids: box.ids)
+            }
+            .sheet(item: $infoItem) { item in
+                MediaInfoSheet(item: item) { _, _ in
+                    Task { await load(reset: true) }
+                }
+            }
+            .sheet(item: shareFileBinding) { item in
+                ShareSheet(items: [item.url])
+            }
+            .task {
+                if items.isEmpty { await load(reset: true) }
+            }
+    }
+
+    private var viewerPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { viewerIndex != nil },
+            set: { if !$0 { viewerIndex = nil } }
+        )
+    }
+
+    private var albumPickerBinding: Binding<IDListBox?> {
+        Binding(
+            get: { albumPickerIDs.map { IDListBox(ids: $0) } },
+            set: { albumPickerIDs = $0?.ids }
+        )
+    }
+
+    private var shareLinkBinding: Binding<IDListBox?> {
+        Binding(
+            get: { shareLinkIDs.map { IDListBox(ids: $0) } },
+            set: { shareLinkIDs = $0?.ids }
+        )
+    }
+
+    private var shareFileBinding: Binding<IdentifiableURL?> {
+        Binding(
+            get: { shareFileURL.map { IdentifiableURL(url: $0) } },
+            set: { shareFileURL = $0?.url }
+        )
+    }
+
+    private var mainContent: some View {
         VStack(spacing: 0) {
-            if backup.isRunning {
-                HStack(spacing: 8) {
-                    ProgressView().scaleEffect(0.75)
-                    Text("Đang sao lưu \(backup.processedCount)/\(backup.totalPending): \(backup.currentFile)")
-                        .font(.caption)
-                        .lineLimit(1)
+            backupBanner
+            uploadBanner
+            if viewMode == "all" {
+                quickFilterBar
+            }
+            mediaScrollView
+            if selectMode {
+                selectionBar
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var backupBanner: some View {
+        if backup.isRunning {
+            HStack(spacing: 8) {
+                ProgressView().scaleEffect(0.75)
+                Text("Đang sao lưu \(backup.processedCount)/\(backup.totalPending): \(backup.currentFile)")
+                    .font(.caption)
+                    .lineLimit(1)
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.blue.opacity(0.14))
+        }
+    }
+
+    @ViewBuilder
+    private var uploadBanner: some View {
+        if let uploadStatus {
+            HStack {
+                ProgressView().scaleEffect(0.8)
+                Text(uploadStatus).font(.caption)
+                Spacer()
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 6)
+            .background(Color.green.opacity(0.12))
+        }
+    }
+
+    private var quickFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                filterChip("Tất cả", active: kindFilter.isEmpty && cloudFilter.isEmpty) {
+                    kindFilter = ""
+                    cloudFilter = ""
+                    Task { await load(reset: true) }
+                }
+                filterChip("Ảnh", active: kindFilter == "image") {
+                    kindFilter = kindFilter == "image" ? "" : "image"
+                    Task { await load(reset: true) }
+                }
+                filterChip("Video", active: kindFilter == "video") {
+                    kindFilter = kindFilter == "video" ? "" : "video"
+                    Task { await load(reset: true) }
+                }
+                filterChip("Đã lên Google", active: cloudFilter == "done") {
+                    cloudFilter = cloudFilter == "done" ? "" : "done"
+                    Task { await load(reset: true) }
+                }
+                filterChip("Lọc nâng cao", active: !yearFilter.isEmpty || !monthFilter.isEmpty || sortKey != "new") {
+                    showFilterSheet = true
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+    }
+
+    private var mediaScrollView: some View {
+        ScrollView {
+            if items.isEmpty && !loading {
+                VStack(spacing: 12) {
+                    Image(systemName: "photo.on.rectangle.angled")
+                        .font(.system(size: 48))
+                        .foregroundStyle(.secondary)
+                    Text("Không có ảnh hoặc video nào")
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.top, 80)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 8, pinnedViews: [.sectionHeaders]) {
+                    ForEach(groupedSections, id: \.0) { sectionTitle, sectionItems in
+                        sectionView(title: sectionTitle, sectionItems: sectionItems)
+                    }
+                    footerView
+                }
+            }
+        }
+        .refreshable { await load(reset: true) }
+    }
+
+    private func sectionView(title sectionTitle: String, sectionItems: [MediaItem]) -> some View {
+        Section {
+            LazyVGrid(columns: columns, spacing: 2) {
+                ForEach(sectionItems) { item in
+                    mediaCell(item)
+                }
+            }
+        } header: {
+            if !sectionTitle.isEmpty {
+                HStack {
+                    Text(sectionTitle).font(.subheadline.weight(.semibold))
                     Spacer()
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(Color.blue.opacity(0.14))
+                .background(.ultraThinMaterial)
             }
+        }
+    }
 
-            if let uploadStatus {
-                HStack {
-                    ProgressView().scaleEffect(0.8)
-                    Text(uploadStatus).font(.caption)
-                    Spacer()
-                }
-                .padding(.horizontal)
-                .padding(.vertical, 6)
-                .background(Color.green.opacity(0.12))
+    @ViewBuilder
+    private var footerView: some View {
+        if hasMore {
+            HStack {
+                Spacer()
+                ProgressView().onAppear { Task { await load(reset: false) } }
+                Spacer()
             }
+            .padding()
+        } else if !items.isEmpty {
+            HStack {
+                Spacer()
+                Text("Tổng cộng \(items.count)/\(totalCount) mục")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(.vertical, 16)
+        }
+    }
 
-            if viewMode == "all" {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        filterChip("Tất cả", active: kindFilter.isEmpty && cloudFilter.isEmpty) {
-                            kindFilter = ""
-                            cloudFilter = ""
-                            Task { await load(reset: true) }
-                        }
-                        filterChip("Ảnh", active: kindFilter == "image") {
-                            kindFilter = kindFilter == "image" ? "" : "image"
-                            Task { await load(reset: true) }
-                        }
-                        filterChip("Video", active: kindFilter == "video") {
-                            kindFilter = kindFilter == "video" ? "" : "video"
-                            Task { await load(reset: true) }
-                        }
-                        filterChip("Đã lên Google", active: cloudFilter == "done") {
-                            cloudFilter = cloudFilter == "done" ? "" : "done"
-                            Task { await load(reset: true) }
-                        }
-                        filterChip("Lọc nâng cao", active: !yearFilter.isEmpty || !monthFilter.isEmpty || sortKey != "new") {
-                            showFilterSheet = true
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if viewMode == "trash" && !items.isEmpty && APIClient.shared.currentUser?.has("delete") == true {
+                Button("Dọn sạch", role: .destructive) { showEmptyTrashConfirm = true }
+            }
+            if viewMode == "all" && !selectMode && APIClient.shared.currentUser?.has("upload") == true {
+                PhotosPicker(selection: $pickerItems, maxSelectionCount: 30, matching: .any(of: [.images, .videos])) {
+                    Image(systemName: "plus.circle")
                 }
             }
+            Button(selectMode ? "Xong" : "Chọn") {
+                selectMode.toggle()
+                if !selectMode { selectedIDs.removeAll() }
+            }
+        }
+    }
 
-            ScrollView {
-                if items.isEmpty && !loading {
-                    VStack(spacing: 12) {
-                        Image(systemName: "photo.on.rectangle.angled")
-                            .font(.system(size: 48))
-                            .foregroundStyle(.secondary)
-                        Text("Không có ảnh hoặc video nào")
-                            .foregroundStyle(.secondary)
+    private var filterSheetView: some View {
+        NavigationStack {
+            Form {
+                Picker("Sắp xếp", selection: $sortKey) {
+                    Text("Mới nhất").tag("new")
+                    Text("Cũ nhất").tag("old")
+                    Text("Tên A-Z").tag("name")
+                    Text("Dung lượng lớn").tag("big")
+                    Text("Dung lượng nhỏ").tag("small")
+                }
+                Picker("Năm", selection: $yearFilter) {
+                    Text("Mọi năm").tag("")
+                    ForEach(availableYears, id: \.self) { y in Text("\(y)").tag("\(y)") }
+                }
+                Picker("Tháng", selection: $monthFilter) {
+                    Text("Mọi tháng").tag("")
+                    ForEach(1...12, id: \.self) { m in Text("Tháng \(m)").tag("\(m)") }
+                }
+                Picker("Google Photos", selection: $cloudFilter) {
+                    Text("Mọi trạng thái").tag("")
+                    Text("Đã tải lên").tag("done")
+                    Text("Chưa tải lên").tag("none")
+                    Text("Lỗi").tag("error")
+                }
+            }
+            .navigationTitle("Bộ lọc")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Xóa lọc") {
+                        sortKey = "new"
+                        yearFilter = ""
+                        monthFilter = ""
+                        cloudFilter = ""
+                        showFilterSheet = false
+                        Task { await load(reset: true) }
                     }
-                    .padding(.top, 80)
-                } else {
-                    LazyVStack(alignment: .leading, spacing: 8, pinnedViews: [.sectionHeaders]) {
-                        ForEach(groupedSections, id: \.0) { sectionTitle, sectionItems in
-                            Section {
-                                LazyVGrid(columns: columns, spacing: 2) {
-                                    ForEach(sectionItems) { item in
-                                        mediaCell(item)
-                                    }
-                                }
-                            } header: {
-                                if !sectionTitle.isEmpty {
-                                    HStack {
-                                        Text(sectionTitle).font(.subheadline.weight(.semibold))
-                                        Spacer()
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(.ultraThinMaterial)
-                                }
-                            }
-                        }
-
-                        if hasMore {
-                            HStack {
-                                Spacer()
-                                ProgressView().onAppear { Task { await load(reset: false) } }
-                                Spacer()
-                            }
-                            .padding()
-                        } else if !items.isEmpty {
-                            HStack {
-                                Spacer()
-                                Text("Tổng cộng \(items.count)/\(totalCount) mục")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                            }
-                            .padding(.vertical, 16)
-                        }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Áp dụng") {
+                        showFilterSheet = false
+                        Task { await load(reset: true) }
                     }
                 }
             }
-            .refreshable { await load(reset: true) }
-
-            if selectMode { selectionBar }
-        }
-        .navigationTitle(selectMode ? "\(selectedIDs.count) đã chọn" : title)
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $searchText, prompt: "Tìm tên tệp, ghi chú...")
-        .onChange(of: searchText) { _ in Task { await load(reset: true) } }
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if viewMode == "trash" && !items.isEmpty && APIClient.shared.currentUser?.has("delete") == true {
-                    Button("Dọn sạch", role: .destructive) { showEmptyTrashConfirm = true }
-                }
-                if viewMode == "all" && !selectMode && APIClient.shared.currentUser?.has("upload") == true {
-                    PhotosPicker(selection: $pickerItems, maxSelectionCount: 30, matching: .any(of: [.images, .videos])) {
-                        Image(systemName: "plus.circle")
-                    }
-                }
-                Button(selectMode ? "Xong" : "Chọn") {
-                    selectMode.toggle()
-                    if !selectMode { selectedIDs.removeAll() }
-                }
-            }
-        }
-        .alert("Dọn sạch thùng rác?", isPresented: $showEmptyTrashConfirm) {
-            Button("Hủy", role: .cancel) {}
-            Button("Xóa vĩnh viễn", role: .destructive) {
-                Task {
-                    _ = await APIClient.shared.mediaAction(ids: [], op: "empty")
-                    await load(reset: true)
-                }
-            }
-        } message: {
-            Text("Toàn bộ tệp trong thùng rác sẽ bị xóa vĩnh viễn khỏi ổ đĩa máy chủ.")
-        }
-        .onChange(of: pickerItems) { newItems in
-            if !newItems.isEmpty { Task { await uploadPickedItems(newItems) } }
-        }
-        .fullScreenCover(isPresented: Binding(
-            get: { viewerIndex != nil },
-            set: { if !$0 { viewerIndex = nil } }
-        )) {
-            if let idx = viewerIndex {
-                MediaViewerView(items: $items, currentIndex: idx, isTrashView: viewMode == "trash") {
-                    Task { await load(reset: true) }
-                }
-            }
-        }
-        .sheet(isPresented: $showFilterSheet) {
-            NavigationStack {
-                Form {
-                    Picker("Sắp xếp", selection: $sortKey) {
-                        Text("Mới nhất").tag("new")
-                        Text("Cũ nhất").tag("old")
-                        Text("Tên A-Z").tag("name")
-                        Text("Dung lượng lớn").tag("big")
-                        Text("Dung lượng nhỏ").tag("small")
-                    }
-                    Picker("Năm", selection: $yearFilter) {
-                        Text("Mọi năm").tag("")
-                        ForEach(availableYears, id: \.self) { y in Text("\(y)").tag("\(y)") }
-                    }
-                    Picker("Tháng", selection: $monthFilter) {
-                        Text("Mọi tháng").tag("")
-                        ForEach(1...12, id: \.self) { m in Text("Tháng \(m)").tag("\(m)") }
-                    }
-                    Picker("Google Photos", selection: $cloudFilter) {
-                        Text("Mọi trạng thái").tag("")
-                        Text("Đã tải lên").tag("done")
-                        Text("Chưa tải lên").tag("none")
-                        Text("Lỗi").tag("error")
-                    }
-                }
-                .navigationTitle("Bộ lọc")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Xóa lọc") {
-                            sortKey = "new"
-                            yearFilter = ""
-                            monthFilter = ""
-                            cloudFilter = ""
-                            showFilterSheet = false
-                            Task { await load(reset: true) }
-                        }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Áp dụng") {
-                            showFilterSheet = false
-                            Task { await load(reset: true) }
-                        }
-                    }
-                }
-            }
-        }
-        .sheet(item: Binding(
-            get: { albumPickerIDs.map { IDListBox(ids: $0) } },
-            set: { albumPickerIDs = $0?.ids }
-        )) { box in
-            AlbumPickerSheet(ids: box.ids) {
-                selectMode = false
-                selectedIDs.removeAll()
-            }
-        }
-        .sheet(item: Binding(
-            get: { shareLinkIDs.map { IDListBox(ids: $0) } },
-            set: { shareLinkIDs = $0?.ids }
-        )) { box in
-            CreateShareSheet(ids: box.ids)
-        }
-        .sheet(item: $infoItem) { item in
-            MediaInfoSheet(item: item) { _, _ in
-                Task { await load(reset: true) }
-            }
-        }
-        .sheet(item: Binding(
-            get: { shareFileURL.map { IdentifiableURL(url: $0) } },
-            set: { shareFileURL = $0?.url }
-        )) { item in
-            ShareSheet(items: [item.url])
-        }
-        .task {
-            if items.isEmpty { await load(reset: true) }
         }
     }
 
@@ -359,93 +412,96 @@ struct GalleryView: View {
                     viewerIndex = idx
                 }
             }
-            .contextMenu {
-                Button { infoItem = item } label: {
-                    Label("Chi tiết & Ghi chú", systemImage: "info.circle")
-                }
-
-                if viewMode != "trash" {
-                    if APIClient.shared.currentUser?.has("edit") == true {
-                        Button {
-                            Task {
-                                _ = await APIClient.shared.mediaAction(ids: [item.id], op: item.fav ? "unfav" : "fav")
-                                await load(reset: true)
-                            }
-                        } label: {
-                            Label(item.fav ? "Bỏ yêu thích" : "Yêu thích", systemImage: item.fav ? "star.slash" : "star")
-                        }
-
-                        Button { albumPickerIDs = [item.id] } label: {
-                            Label("Thêm vào Album", systemImage: "rectangle.stack.badge.plus")
-                        }
-
-                        if viewMode == "album", let albId = albumId {
-                            Button {
-                                Task {
-                                    _ = await APIClient.shared.updateAlbumMedia(albumId: albId, ids: [item.id], op: "remove")
-                                    await load(reset: true)
-                                }
-                            } label: {
-                                Label("Gỡ khỏi Album", systemImage: "minus.circle")
-                            }
-                        }
-
-                        Button { shareLinkIDs = [item.id] } label: {
-                            Label("Chia sẻ liên kết", systemImage: "link.badge.plus")
-                        }
-                    }
-
-                    if APIClient.shared.currentUser?.has("download") == true {
-                        Button {
-                            Task {
-                                if let url = await APIClient.shared.downloadFileToTemp(id: item.id, filename: item.name) {
-                                    await MainActor.run { shareFileURL = url }
-                                }
-                            }
-                        } label: {
-                            Label("Tải về iPhone", systemImage: "square.and.arrow.down")
-                        }
-                    }
-
-                    if APIClient.shared.currentUser?.has("google") == true {
-                        Button {
-                            Task { _ = await APIClient.shared.triggerGoogleSync(ids: [item.id]) }
-                        } label: {
-                            Label("Tải lên Google Photos", systemImage: "icloud.and.arrow.up")
-                        }
-                    }
-
-                    if APIClient.shared.currentUser?.has("delete") == true {
-                        Button(role: .destructive) {
-                            Task {
-                                _ = await APIClient.shared.mediaAction(ids: [item.id], op: "trash")
-                                await load(reset: true)
-                            }
-                        } label: {
-                            Label("Xóa vào thùng rác", systemImage: "trash")
-                        }
-                    }
-                } else if APIClient.shared.currentUser?.has("delete") == true {
-                    Button {
-                        Task {
-                            _ = await APIClient.shared.mediaAction(ids: [item.id], op: "restore")
-                            await load(reset: true)
-                        }
-                    } label: {
-                        Label("Khôi phục", systemImage: "arrow.uturn.backward")
-                    }
-                    Button(role: .destructive) {
-                        Task {
-                            _ = await APIClient.shared.mediaAction(ids: [item.id], op: "purge")
-                            await load(reset: true)
-                        }
-                    } label: {
-                        Label("Xóa vĩnh viễn", systemImage: "trash.slash")
-                    }
-                }
-            }
+            .contextMenu { cellContextMenu(for: item) }
         }
         .aspectRatio(1, contentMode: .fit)
+    }
+
+    @ViewBuilder
+    private func cellContextMenu(for item: MediaItem) -> some View {
+        Button { infoItem = item } label: {
+            Label("Chi tiết & Ghi chú", systemImage: "info.circle")
+        }
+
+        if viewMode != "trash" {
+            if APIClient.shared.currentUser?.has("edit") == true {
+                Button {
+                    Task {
+                        _ = await APIClient.shared.mediaAction(ids: [item.id], op: item.fav ? "unfav" : "fav")
+                        await load(reset: true)
+                    }
+                } label: {
+                    Label(item.fav ? "Bỏ yêu thích" : "Yêu thích", systemImage: item.fav ? "star.slash" : "star")
+                }
+
+                Button { albumPickerIDs = [item.id] } label: {
+                    Label("Thêm vào Album", systemImage: "rectangle.stack.badge.plus")
+                }
+
+                if viewMode == "album", let albId = albumId {
+                    Button {
+                        Task {
+                            _ = await APIClient.shared.updateAlbumMedia(albumId: albId, ids: [item.id], op: "remove")
+                            await load(reset: true)
+                        }
+                    } label: {
+                        Label("Gỡ khỏi Album", systemImage: "minus.circle")
+                    }
+                }
+
+                Button { shareLinkIDs = [item.id] } label: {
+                    Label("Chia sẻ liên kết", systemImage: "link.badge.plus")
+                }
+            }
+
+            if APIClient.shared.currentUser?.has("download") == true {
+                Button {
+                    Task {
+                        if let url = await APIClient.shared.downloadFileToTemp(id: item.id, filename: item.name) {
+                            await MainActor.run { shareFileURL = url }
+                        }
+                    }
+                } label: {
+                    Label("Tải về iPhone", systemImage: "square.and.arrow.down")
+                }
+            }
+
+            if APIClient.shared.currentUser?.has("google") == true {
+                Button {
+                    Task { _ = await APIClient.shared.triggerGoogleSync(ids: [item.id]) }
+                } label: {
+                    Label("Tải lên Google Photos", systemImage: "icloud.and.arrow.up")
+                }
+            }
+
+            if APIClient.shared.currentUser?.has("delete") == true {
+                Button(role: .destructive) {
+                    Task {
+                        _ = await APIClient.shared.mediaAction(ids: [item.id], op: "trash")
+                        await load(reset: true)
+                    }
+                } label: {
+                    Label("Xóa vào thùng rác", systemImage: "trash")
+                }
+            }
+        } else if APIClient.shared.currentUser?.has("delete") == true {
+            Button {
+                Task {
+                    _ = await APIClient.shared.mediaAction(ids: [item.id], op: "restore")
+                    await load(reset: true)
+                }
+            } label: {
+                Label("Khôi phục", systemImage: "arrow.uturn.backward")
+            }
+            Button(role: .destructive) {
+                Task {
+                    _ = await APIClient.shared.mediaAction(ids: [item.id], op: "purge")
+                    await load(reset: true)
+                }
+            } label: {
+                Label("Xóa vĩnh viễn", systemImage: "trash.slash")
+            }
+        }
     }
 
     private var selectionBar: some View {
